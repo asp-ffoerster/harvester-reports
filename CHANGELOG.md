@@ -8,6 +8,10 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 
 ## [Unreleased]
 
+### Fixed
+
+- Release script tests no longer depend on whether the current version is already released.
+
 ## [0.1.0] - 2026-11-27
 
 ### Added

@@ -29,16 +29,41 @@ def _next_patch(version):
     return "%d.%d.%d" % (major, minor, patch + 1)
 
 
-def test_dry_run_releases_current_version(tmp_path):
+def _commit(clone_dir, message):
+    subprocess.run(["git", "-C", str(clone_dir), "commit", "-qam", message], check=True, capture_output=True, text=True)
+
+
+def _clone_with_pending_patch(tmp_path):
+    """Clone with a committed '- unreleased' CHANGELOG entry for the next patch version,
+    so the tests do not depend on whether the current version is already released."""
     clone_dir = _clone(tmp_path)
-    result = subprocess.run(
-        ["bash", "scripts/release.sh", "--dry-run", __version__],
-        cwd=str(clone_dir),
-        capture_output=True,
-        text=True,
+    next_version = _next_patch(__version__)
+    changelog = clone_dir / "CHANGELOG.md"
+    text = changelog.read_text(encoding="utf-8")
+    changelog.write_text(
+        text.replace("## [Unreleased]", "## [Unreleased]\n\n## [%s] - unreleased" % next_version, 1),
+        encoding="utf-8",
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert ("v" + __version__) in result.stdout + result.stderr
+    _commit(clone_dir, "Add changelog entry for the next patch")
+    return clone_dir, next_version
+
+
+def _dry_run(clone_dir, *args):
+    return subprocess.run(["bash", "scripts/release.sh", "--dry-run"] + list(args),
+                          cwd=str(clone_dir), capture_output=True, text=True)
+
+
+def test_dry_run_refuses_an_already_released_version(tmp_path):
+    clone_dir = _clone(tmp_path)
+    changelog = clone_dir / "CHANGELOG.md"
+    text = changelog.read_text(encoding="utf-8")
+    pending = "## [%s] - unreleased" % __version__
+    if pending in text:
+        changelog.write_text(text.replace(pending, "## [%s] - 2000-01-01" % __version__), encoding="utf-8")
+        _commit(clone_dir, "Mark the current version as released")
+    result = _dry_run(clone_dir, __version__)
+    assert result.returncode != 0
+    assert "already the current version" in result.stdout + result.stderr
 
 
 def test_dry_run_rejects_invalid_version(tmp_path):
@@ -53,16 +78,10 @@ def test_dry_run_rejects_invalid_version(tmp_path):
 
 
 def test_dry_run_rejects_a_second_positional_argument(tmp_path):
-    # Both arguments are the current version, which a dry run would otherwise accept on its
-    # own (an "- unreleased" entry already exists for it): this isolates the extra-argument
-    # check from every other reason the script could fail for.
-    clone_dir = _clone(tmp_path)
-    result = subprocess.run(
-        ["bash", "scripts/release.sh", "--dry-run", __version__, __version__],
-        cwd=str(clone_dir),
-        capture_output=True,
-        text=True,
-    )
+    # The next patch version is pending, so a single argument would be accepted: the failure
+    # can only come from the extra argument.
+    clone_dir, next_version = _clone_with_pending_patch(tmp_path)
+    result = _dry_run(clone_dir, next_version, next_version)
     assert result.returncode != 0
     output = (result.stdout + result.stderr).lower()
     assert "unexpected" in output or "extra" in output
@@ -83,23 +102,7 @@ def test_dry_run_rejects_a_tag_that_already_exists(tmp_path):
 
 
 def test_dry_run_releases_the_next_patch_version(tmp_path):
-    clone_dir = _clone(tmp_path)
-    next_version = _next_patch(__version__)
-    changelog = clone_dir / "CHANGELOG.md"
-    text = changelog.read_text(encoding="utf-8")
-    changelog.write_text(
-        text.replace("## [Unreleased]", "## [Unreleased]\n\n## [%s] - unreleased" % next_version, 1),
-        encoding="utf-8",
-    )
-    subprocess.run(
-        ["git", "-C", str(clone_dir), "commit", "-am", "Add changelog entry for the next patch"],
-        check=True, capture_output=True, text=True,
-    )
-    result = subprocess.run(
-        ["bash", "scripts/release.sh", "--dry-run", next_version],
-        cwd=str(clone_dir),
-        capture_output=True,
-        text=True,
-    )
+    clone_dir, next_version = _clone_with_pending_patch(tmp_path)
+    result = _dry_run(clone_dir, next_version)
     assert result.returncode == 0, result.stdout + result.stderr
     assert ("v" + next_version) in result.stdout + result.stderr
