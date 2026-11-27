@@ -1,0 +1,204 @@
+"""Normalise raw objects into one record per VM and cluster facts."""
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Set, Tuple
+
+from harvester_reports.snapshot import Snapshot
+
+UNITS = {
+    "Ki": 1 / 1024 ** 2, "Mi": 1 / 1024, "Gi": 1, "Ti": 1024, "Pi": 1024 ** 2, "Ei": 1024 ** 3,
+    "k": 1e3 / 1024 ** 3, "K": 1e3 / 1024 ** 3, "M": 1e6 / 1024 ** 3, "G": 1e9 / 1024 ** 3,
+    "T": 1e12 / 1024 ** 3, "P": 1e15 / 1024 ** 3, "E": 1e18 / 1024 ** 3, "m": 1e-3 / 1024 ** 3,
+}
+# 2-letter binary suffixes first so e.g. "Ki" is not mistaken for a bare "K"/"k".
+UNIT_SUFFIXES = ("Ki", "Mi", "Gi", "Ti", "Pi", "Ei", "k", "K", "M", "G", "T", "P", "E", "m")
+CPU_UNITS = {"n": 1e-9, "u": 1e-6, "m": 1e-3}
+VMWARE_OUI = ("00:50:56", "00:0c:29", "00:05:69")
+
+
+def parse_quantity_gib(q) -> float:
+    """Parse a Kubernetes quantity (binary/decimal suffix or exponent notation) into GiB."""
+    s = str(q)
+    for unit in UNIT_SUFFIXES:
+        if s.endswith(unit):
+            return float(s[: -len(unit)]) * UNITS[unit]
+    return float(s) / 1024 ** 3  # plain number, including "1e3" exponent notation
+
+
+def parse_cpu(q) -> float:
+    s = str(q)
+    for unit, scale in CPU_UNITS.items():
+        if s.endswith(unit):
+            return float(s[: -len(unit)]) * scale
+    return float(s)
+
+
+@dataclass
+class VMRecord:
+    namespace: str
+    name: str
+    os_family: str = "unknown"
+    os_name: str = ""
+    running: bool = False
+    node: str = ""
+    vcpu: int = 1
+    sockets: int = 1
+    cores: int = 1
+    threads: int = 1
+    memory_gib: float = 0.0
+    cpu_model: str = ""
+    dedicated_cpu: bool = False
+    numa: bool = False
+    io_threads_policy: str = ""
+    hyperv: Set[str] = field(default_factory=set)
+    timers: Dict[str, dict] = field(default_factory=dict)
+    nics: List[dict] = field(default_factory=list)
+    multiqueue: bool = False
+    disks: List[dict] = field(default_factory=list)
+    cpu_limit: Optional[float] = None
+    cpu_request: Optional[float] = None
+    qos_class: str = ""
+    machine_type: str = ""
+    firmware: str = "bios"
+    eviction_strategy: str = ""
+    agent_connected: Optional[bool] = None
+    drivers: List[dict] = field(default_factory=list)
+    vmware_origin: bool = False
+    is_dc: bool = False
+    dc_candidate: bool = False
+    anti_affinity: bool = False
+    metrics: Dict[str, float] = field(default_factory=dict)
+
+    @property
+    def key(self) -> Tuple[str, str]:
+        return (self.namespace, self.name)
+
+
+@dataclass
+class ClusterFacts:
+    nodes: List[dict] = field(default_factory=list)
+    nads: List[dict] = field(default_factory=list)
+    migration_bandwidth: Optional[str] = None
+    overcommit: Dict[str, int] = field(default_factory=dict)
+    version: Optional[str] = None
+    errors: List[str] = field(default_factory=list)
+    vmi_read: bool = True
+
+
+def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:
+    info = (vmi.get("status") or {}).get("guestOSInfo") or {}
+    label = ((vm.get("metadata") or {}).get("labels") or {}).get("harvesterhci.io/os", "")
+    pretty = info.get("prettyName") or ""
+    os_id = info.get("id") or ""
+    if os_id == "mswindows" or label == "windows":
+        return "windows", pretty
+    if os_id or label:
+        return "linux", pretty
+    return "unknown", pretty
+
+
+def _classify_dc(r: "VMRecord", config: dict) -> None:
+    """A DC candidate is a name match that is not known to be Linux; a confirmed DC also needs Windows."""
+    name_matches = any(re.search(p, r.name, re.I) for p in config["dc_name_patterns"])
+    r.dc_candidate = name_matches and r.os_family != "linux"
+    r.is_dc = name_matches and r.os_family == "windows"
+
+
+def _vm_record(vm: dict, vmi: Optional[dict], config: dict) -> VMRecord:
+    meta = vm.get("metadata") or {}
+    tmpl = ((vm.get("spec") or {}).get("template") or {}).get("spec") or {}
+    dom = tmpl.get("domain") or {}
+    cpu = dom.get("cpu") or {}
+    dev = dom.get("devices") or {}
+    res = dom.get("resources") or {}
+    vmi = vmi or {}
+    status = vmi.get("status") or {}
+    r = VMRecord(namespace=meta.get("namespace", ""), name=meta.get("name", ""))
+    r.os_family, r.os_name = _os_family(vm, vmi)
+    r.running = status.get("phase") == "Running"
+    r.node = status.get("nodeName", "")
+    r.sockets, r.cores, r.threads = (int(cpu.get(k) or 1) for k in ("sockets", "cores", "threads"))
+    r.vcpu = r.sockets * r.cores * r.threads
+    lim, req = res.get("limits") or {}, res.get("requests") or {}
+    mem = (dom.get("memory") or {}).get("guest") or req.get("memory") or lim.get("memory")
+    r.memory_gib = parse_quantity_gib(mem) if mem else 0.0
+    r.cpu_model = cpu.get("model", "")
+    r.dedicated_cpu = bool(cpu.get("dedicatedCpuPlacement"))
+    r.numa = "numa" in cpu
+    r.io_threads_policy = dom.get("ioThreadsPolicy", "")
+    hyperv_cfg = (dom.get("features") or {}).get("hyperv") or {}
+    r.hyperv = {k for k, v in hyperv_cfg.items() if not (isinstance(v, dict) and v.get("enabled") is False)}
+    r.timers = ((dom.get("clock") or {}).get("timer") or {})
+    nets = {n.get("name"): (n.get("multus") or {}).get("networkName", "pod" if "pod" in n else "")
+            for n in tmpl.get("networks") or []}
+    for i in dev.get("interfaces") or []:
+        r.nics.append({"name": i.get("name"), "model": i.get("model", "virtio"),
+                       "network": nets.get(i.get("name"), ""), "mac": i.get("macAddress", "")})
+    r.multiqueue = bool(dev.get("networkInterfaceMultiqueue"))
+    for d in dev.get("disks") or []:
+        kind = next((k for k in ("disk", "cdrom", "lun") if k in d), "disk")
+        r.disks.append({"name": d.get("name"), "kind": kind, "bus": (d.get(kind) or {}).get("bus", "virtio")})
+    r.cpu_limit = parse_cpu(lim["cpu"]) if "cpu" in lim else None
+    r.cpu_request = parse_cpu(req["cpu"]) if "cpu" in req else None
+    r.qos_class = status.get("qosClass", "")
+    r.machine_type = (dom.get("machine") or {}).get("type", "")
+    r.firmware = "efi" if "efi" in ((dom.get("firmware") or {}).get("bootloader") or {}) else "bios"
+    r.eviction_strategy = tmpl.get("evictionStrategy", "")
+    if r.running:
+        r.agent_connected = any(c.get("type") == "AgentConnected" and c.get("status") == "True"
+                                for c in status.get("conditions") or [])
+    r.vmware_origin = any(n["mac"].lower().startswith(VMWARE_OUI) for n in r.nics)
+    r.anti_affinity = bool(((tmpl.get("affinity") or {}).get("podAntiAffinity")))
+    return r
+
+
+def _cluster(snap: Snapshot) -> ClusterFacts:
+    c = ClusterFacts(errors=list(snap.errors), vmi_read="VirtualMachineInstance" in snap.objects)
+    for n in snap.objects.get("Node", []):
+        cap = (n.get("status") or {}).get("capacity") or {}
+        c.nodes.append({"name": n["metadata"]["name"], "cpu": parse_cpu(cap.get("cpu", 0)),
+                        "memory_gib": parse_quantity_gib(cap.get("memory", "0"))})
+    for nad in snap.objects.get("NetworkAttachmentDefinition", []):
+        try:
+            conf = json.loads((nad.get("spec") or {}).get("config") or "{}")
+        except ValueError:
+            conf = {}
+        c.nads.append({"namespace": nad["metadata"].get("namespace", ""), "name": nad["metadata"]["name"],
+                       "type": conf.get("type", ""), "disable_container_interface": conf.get("disableContainerInterface")})
+    for kv in snap.objects.get("KubeVirt", []):
+        mig = ((kv.get("spec") or {}).get("configuration") or {}).get("migrations") or {}
+        c.migration_bandwidth = str(mig["bandwidthPerMigration"]) if "bandwidthPerMigration" in mig else ""
+    for s in snap.objects.get("Setting", []):
+        name, value = s["metadata"]["name"], s.get("value") or s.get("default") or ""
+        if name == "overcommit-config" and value:
+            try:
+                c.overcommit = json.loads(value)
+            except ValueError:
+                pass
+        if name == "server-version":
+            c.version = value
+    return c
+
+
+def build_model(snap: Snapshot, config: dict):
+    vmis = {(o["metadata"].get("namespace"), o["metadata"]["name"]): o
+            for o in snap.objects.get("VirtualMachineInstance", [])}
+    vms = []
+    for vm in snap.objects.get("VirtualMachine", []):
+        meta = vm.get("metadata") or {}
+        ns, name = meta.get("namespace", ""), meta.get("name", "")
+        try:
+            vms.append(_vm_record(vm, vmis.get((ns, name)), config))
+        except Exception as exc:  # malformed object: skip it, do not abort the whole report
+            snap.errors.append("VM %s/%s: %s" % (ns, name, exc))
+    for r in vms:
+        g = snap.guest.get(r.key) or {}
+        os_ = (g.get("osinfo") or {}).get("os") or {}
+        if r.os_family == "unknown" and os_.get("id"):
+            r.os_family = "windows" if os_["id"] == "mswindows" else "linux"
+        if os_.get("prettyName") and not r.os_name:
+            r.os_name = os_["prettyName"]
+        _classify_dc(r, config)
+    vms.sort(key=lambda v: v.key)
+    return vms, _cluster(snap)

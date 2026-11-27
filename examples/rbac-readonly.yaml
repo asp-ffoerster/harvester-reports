@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: harvester-reports, namespace: default}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: harvester-reports-readonly}
+rules:
+- apiGroups: ["kubevirt.io"]
+  resources: [virtualmachines, virtualmachineinstances, kubevirts]
+  verbs: [get, list]
+- apiGroups: ["subresources.kubevirt.io"]
+  resources: [virtualmachineinstances/guestosinfo]
+  verbs: [get]
+- apiGroups: [""]
+  resources: [nodes]
+  verbs: [get, list]
+- apiGroups: ["k8s.cni.cncf.io"]
+  resources: [network-attachment-definitions]
+  verbs: [get, list]
+- apiGroups: ["harvesterhci.io"]
+  resources: [settings]
+  verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: harvester-reports-readonly}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: harvester-reports-readonly}
+subjects:
+- {kind: ServiceAccount, name: harvester-reports, namespace: default}

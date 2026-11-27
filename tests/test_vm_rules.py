@@ -1,0 +1,88 @@
+import pytest
+
+from harvester_reports.config import DEFAULTS
+from harvester_reports.model import ClusterFacts, VMRecord
+from harvester_reports.rules.base import run_rules
+from harvester_reports.rules.vm_rules import RULES_BY_ID
+
+FULL_HYPERV = {"relaxed", "vapic", "spinlocks", "vpindex", "synic", "synictimer", "ipi", "runtime", "reset"}
+GOOD_TIMERS = {"hpet": {"present": False}, "hyperv": {}, "pit": {"tickPolicy": "delay"}, "rtc": {"tickPolicy": "catchup"}}
+
+
+def win(**kw):
+    base = dict(namespace="ns", name="app01", os_family="windows", running=True, vcpu=4, memory_gib=16,
+                hyperv=set(FULL_HYPERV), timers=dict(GOOD_TIMERS), agent_connected=True,
+                nics=[{"name": "nic0", "model": "virtio", "network": "ns/n", "mac": ""}],
+                disks=[{"name": "root", "kind": "disk", "bus": "virtio"}], multiqueue=True,
+                cpu_limit=None)
+    base.update(kw)
+    return VMRecord(**base)
+
+
+def check(rule_id, vm):
+    return RULES_BY_ID[rule_id].check(vm, DEFAULTS).status
+
+
+def test_emulated_nic_and_disk():
+    assert check("HW-EMULATED-NIC", win()) == "pass"
+    assert check("HW-EMULATED-NIC", win(nics=[{"name": "n", "model": "e1000", "network": "", "mac": ""}])) == "finding"
+    cd_only = win(disks=[{"name": "root", "kind": "disk", "bus": "virtio"}, {"name": "cd", "kind": "cdrom", "bus": "sata"}])
+    assert check("HW-EMULATED-DISK", cd_only) == "pass"
+    assert check("HW-EMULATED-DISK", win(disks=[{"name": "root", "kind": "disk", "bus": "sata"}])) == "finding"
+
+
+def test_windows_tuning_rules_scope():
+    assert check("WIN-HYPERV", win()) == "pass"
+    assert check("WIN-HYPERV", win(hyperv={"relaxed"})) == "finding"
+    assert check("WIN-HYPERV", win(os_family="linux", hyperv=set())) == "pass"
+    assert check("WIN-TIMERS", win(timers={})) == "finding"
+
+
+def test_multiqueue_and_cpu_limit():
+    assert check("NET-SINGLE-QUEUE", win(multiqueue=False)) == "finding"
+    assert check("NET-SINGLE-QUEUE", win(vcpu=2, multiqueue=False)) == "pass"
+    assert check("CPU-LIMIT-EQ-VCPU", win(cpu_limit=4.0)) == "finding"
+    assert check("CPU-LIMIT-EQ-VCPU", win(cpu_limit=None)) == "na"
+
+
+def test_dc_sizing_and_agent():
+    assert check("DC-SIZING", win(is_dc=True, vcpu=2, memory_gib=4)) == "finding"
+    assert check("DC-SIZING", win(is_dc=False, vcpu=2)) == "pass"
+    assert check("AGENT-MISSING", win(agent_connected=False)) == "finding"
+    assert check("AGENT-MISSING", win(running=False, agent_connected=None)) == "na"
+
+
+def test_unknown_os_gives_na_on_win_and_dc_rules():
+    unknown_dc = win(os_family="unknown", dc_candidate=True, is_dc=False)
+    assert check("WIN-HYPERV", unknown_dc) == "na"
+    assert check("WIN-TIMERS", unknown_dc) == "na"
+    assert check("DC-SIZING", unknown_dc) == "na"
+
+
+def test_win_rules_pass_for_linux():
+    linux = win(os_family="linux", hyperv=set(), timers={})
+    assert check("WIN-HYPERV", linux) == "pass"
+    assert check("WIN-TIMERS", linux) == "pass"
+
+
+def test_dc_sizing_pass_when_not_a_dc_candidate():
+    assert check("DC-SIZING", win(os_family="unknown", dc_candidate=False, is_dc=False)) == "pass"
+
+
+def test_large_vm_placement():
+    assert check("LARGE-VM-PLACEMENT", win(vcpu=16, dedicated_cpu=False)) == "finding"
+    assert check("LARGE-VM-PLACEMENT", win(vcpu=16, dedicated_cpu=True)) == "pass"
+
+
+@pytest.mark.parametrize("rule_id, kwargs", [
+    ("DC-SIZING", dict(is_dc=True)),
+    ("LARGE-VM-PLACEMENT", dict(vcpu=32)),
+])
+def test_na_when_memory_is_unknown(rule_id, kwargs):
+    assert check(rule_id, win(memory_gib=0.0, **kwargs)) == "na"
+
+
+def test_run_rules_counts():
+    findings, counts = run_rules([win(), win(name="b", multiqueue=False)], ClusterFacts(), DEFAULTS)
+    assert counts["NET-SINGLE-QUEUE"] == {"pass": 1, "finding": 1, "na": 0}
+    assert [f.target for f in findings if f.rule_id == "NET-SINGLE-QUEUE"] == ["ns/b"]

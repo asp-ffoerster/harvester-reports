@@ -1,0 +1,83 @@
+apiVersion: v1
+kind: List
+items:
+- metadata:
+    name: win-dc01
+    namespace: demo
+    labels: {harvesterhci.io/os: windows}
+  spec:
+    template:
+      metadata: {labels: {harvesterhci.io/vmName: win-dc01}}
+      spec:
+        domain:
+          cpu: {sockets: 1, cores: 2, threads: 1}
+          memory: {guest: 4Gi}
+          features: {acpi: {}}
+          resources:
+            limits: {cpu: "2", memory: 5Gi}
+            requests: {cpu: 125m, memory: 3Gi}
+          devices:
+            interfaces:
+            - {name: nic0, model: virtio, bridge: {}, macAddress: "52:54:00:00:00:01"}
+            disks:
+            - {name: rootdisk, disk: {bus: virtio}}
+        networks:
+        - {name: nic0, multus: {networkName: demo/vlan10}}
+- metadata:
+    name: win-legacy
+    namespace: demo
+    labels: {harvesterhci.io/os: windows}
+  spec:
+    template:
+      spec:
+        domain:
+          cpu: {sockets: 1, cores: 4, threads: 1}
+          memory: {guest: 16Gi}
+          features:
+            acpi: {}
+            hyperv:
+              relaxed: {}
+              vapic: {}
+              spinlocks: {spinlocks: 8191}
+              vpindex: {}
+              synic: {}
+              synictimer: {}
+              ipi: {}
+              runtime: {}
+              reset: {}
+          clock:
+            timer:
+              hpet: {present: false}
+              hyperv: {}
+              pit: {tickPolicy: delay}
+              rtc: {tickPolicy: catchup}
+          resources:
+            limits: {cpu: "4", memory: 17Gi}
+          devices:
+            interfaces:
+            - {name: nic0, model: e1000, bridge: {}, macAddress: "00:50:56:00:00:02"}
+            disks:
+            - {name: rootdisk, disk: {bus: sata}}
+            - {name: cd, cdrom: {bus: sata}}
+        networks:
+        - {name: nic0, multus: {networkName: demo/vlan10}}
+- metadata:
+    name: linux-app
+    namespace: demo
+    labels: {harvesterhci.io/os: linux}
+  spec:
+    template:
+      spec:
+        domain:
+          cpu: {sockets: 1, cores: 16, threads: 1}
+          memory: {guest: 64Gi}
+          resources:
+            limits: {cpu: "16", memory: 65Gi}
+          devices:
+            networkInterfaceMultiqueue: true
+            interfaces:
+            - {name: nic0, model: virtio, bridge: {}}
+            disks:
+            - {name: rootdisk, disk: {bus: virtio}}
+        networks:
+        - {name: nic0, multus: {networkName: demo/vlan10}}

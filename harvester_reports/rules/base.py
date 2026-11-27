@@ -1,0 +1,59 @@
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Tuple
+
+SEVERITIES = ("critical", "warning", "info")
+
+
+@dataclass
+class Result:
+    status: str  # pass | finding | na
+    detail: str = ""
+
+
+@dataclass
+class Finding:
+    rule_id: str
+    severity: str
+    target: str
+    detail: str
+
+
+@dataclass
+class Rule:
+    id: str
+    title: str
+    severity: str
+    scope: str
+    rationale: str
+    fix: str
+    restart: bool
+    references: List[str] = field(default_factory=list)
+    check: Optional[Callable] = None        # (VMRecord, config) -> Result
+    check_fleet: Optional[Callable] = None  # (vms, cluster, config) -> (List[Finding], counts dict)
+
+
+def all_rules() -> List[Rule]:
+    from harvester_reports.rules.vm_rules import VM_RULES
+    from harvester_reports.rules.fleet_rules import FLEET_RULES
+    from harvester_reports.metrics import METRIC_RULES
+    return VM_RULES + FLEET_RULES + METRIC_RULES
+
+
+def run_rules(vms, cluster, config, rules: Optional[List[Rule]] = None) -> Tuple[List[Finding], Dict[str, Dict[str, int]]]:
+    rules = rules if rules is not None else all_rules()
+    findings: List[Finding] = []
+    counts: Dict[str, Dict[str, int]] = {}
+    for rule in rules:
+        c = counts.setdefault(rule.id, {"pass": 0, "finding": 0, "na": 0})
+        if rule.check_fleet:
+            fs, fc = rule.check_fleet(vms, cluster, config)
+            findings.extend(fs)
+            for k in c:
+                c[k] += fc.get(k, 0)
+            continue
+        for vm in vms:
+            res = rule.check(vm, config)
+            c[res.status] += 1
+            if res.status == "finding":
+                findings.append(Finding(rule.id, rule.severity, "%s/%s" % vm.key, res.detail))
+    return findings, counts

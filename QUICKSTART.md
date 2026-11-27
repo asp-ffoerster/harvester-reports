@@ -1,0 +1,57 @@
+# Quickstart
+
+Five steps to a first report.
+
+## 1. Check the prerequisites
+
+```bash
+python3 --version        # 3.9 or newer
+kubectl version --client # only needed for a live audit
+```
+
+PyYAML is only needed for `--bundle` and `--config` (see [README.md](README.md#requirements)).
+
+## 2. Download the tool
+
+Download `harvester-reports.pyz` (a single file) from the release you want, or build it
+yourself from a clone with `scripts/build-pyz.sh` (it writes `dist/harvester-reports.pyz`).
+No installation step is required.
+
+## 3. Apply the read-only RBAC and get a kubeconfig
+
+```bash
+kubectl apply -f examples/rbac-readonly.yaml
+
+TOKEN=$(kubectl create token harvester-reports -n default --duration=24h)
+SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+kubectl config view --raw --minify --flatten \
+  -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > ca.crt
+
+kubectl --kubeconfig ./audit.yaml config set-cluster cluster \
+  --server="$SERVER" --certificate-authority=./ca.crt --embed-certs=true
+kubectl --kubeconfig ./audit.yaml config set-credentials harvester-reports --token="$TOKEN"
+kubectl --kubeconfig ./audit.yaml config set-context audit --cluster=cluster --user=harvester-reports
+kubectl --kubeconfig ./audit.yaml config use-context audit
+```
+
+Skip this step for a `--bundle` audit (step 4, second command).
+
+## 4. Run the audit
+
+Live cluster:
+
+```bash
+python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --cluster-name prod --out report-prod
+```
+
+Offline support bundle:
+
+```bash
+python3 harvester-reports.pyz audit --bundle supportbundle_xxx.zip --cluster-name prod --out report-prod
+```
+
+## 5. Read the report
+
+Open `report-prod/report.html` in a browser. Start with the critical findings at the top,
+then warnings; each one lists the affected VMs, why it matters and the fix. `vms.csv` and
+`findings.csv` are the same data in tabular form, `report.json` is for scripting.

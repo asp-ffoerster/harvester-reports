@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: List
+items:
+- metadata: {name: kubevirt, namespace: harvester-system}
+  spec:
+    configuration:
+      migrations: {bandwidthPerMigration: "0", allowAutoConverge: true}

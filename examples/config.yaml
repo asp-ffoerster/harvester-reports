@@ -1,0 +1,7 @@
+# Override any default threshold; omitted keys keep their default.
+dc_name_patterns: ['(^|[-_.])dc\d*([-_.]|$)']
+dc_min_vcpu: 4
+dc_min_memory_gib: 8
+vmdp_latest:
+  SUSE Network Driver: 2.6.1.51
+  SUSE Block Driver: 2.6.0.24

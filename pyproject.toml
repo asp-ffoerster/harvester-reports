@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harvester-reports"
+dynamic = ["version"]
+description = "Read-only reports on Harvester / SUSE Virtualization clusters"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.9"
+dependencies = ["PyYAML>=5.4"]
+
+[project.scripts]
+harvester-reports = "harvester_reports.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["harvester_reports*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "harvester_reports.__version__"}

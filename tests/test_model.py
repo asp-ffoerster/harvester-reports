@@ -1,0 +1,207 @@
+import os
+
+import pytest
+
+from harvester_reports.config import DEFAULTS, load_config
+from harvester_reports.model import build_model, parse_cpu, parse_quantity_gib
+from harvester_reports.snapshot import Snapshot
+from harvester_reports.sources.bundle import load_bundle
+
+FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "bundle")
+
+
+def _snap_with_vm(vm, vmi=None):
+    snap = Snapshot(source="test")
+    snap.add("VirtualMachine", [vm])
+    if vmi:
+        snap.add("VirtualMachineInstance", [vmi])
+    return snap
+
+
+def model():
+    return build_model(load_bundle(FIXTURE), DEFAULTS)
+
+
+def by_name(vms):
+    return {v.name: v for v in vms}
+
+
+def test_quantities():
+    assert parse_quantity_gib("4Gi") == 4
+    assert parse_quantity_gib("512Mi") == 0.5
+    assert parse_cpu("125m") == 0.125
+    assert parse_cpu("2") == 2
+
+
+def test_quantity_extended_units_and_notations():
+    assert parse_quantity_gib("1Pi") == 1024 ** 2
+    assert parse_quantity_gib("1Ei") == 1024 ** 3
+    assert parse_quantity_gib("2k") == pytest.approx(2e3 / 1024 ** 3)
+    assert parse_quantity_gib("2P") == pytest.approx(2e15 / 1024 ** 3)
+    assert parse_quantity_gib("2E") == pytest.approx(2e18 / 1024 ** 3)
+    assert parse_quantity_gib("500m") == pytest.approx(500e-3 / 1024 ** 3)
+    assert parse_quantity_gib("1e3") == pytest.approx(1e3 / 1024 ** 3)
+
+
+def test_cpu_tolerates_nano_and_micro_suffixes():
+    assert parse_cpu("500000000n") == pytest.approx(0.5)
+    assert parse_cpu("500u") == pytest.approx(0.0005)
+
+
+def test_vm_records():
+    vms, cluster = model()
+    v = by_name(vms)
+    dc = v["win-dc01"]
+    assert dc.os_family == "windows" and dc.vcpu == 2 and dc.memory_gib == 4
+    assert dc.is_dc and dc.hyperv == set() and dc.timers == {}
+    assert dc.cpu_limit == 2 and dc.cpu_request == 0.125
+    assert dc.agent_connected is True and dc.node == "node-a"
+    legacy = v["win-legacy"]
+    assert legacy.nics[0]["model"] == "e1000" and legacy.vmware_origin
+    assert [d["bus"] for d in legacy.disks if d["kind"] == "disk"] == ["sata"]
+    assert "relaxed" in legacy.hyperv and legacy.timers["hpet"] == {"present": False}
+    assert legacy.agent_connected is False
+    app = v["linux-app"]
+    assert app.os_family == "linux" and app.multiqueue and app.vcpu == 16
+
+
+def test_cluster_facts():
+    _, cluster = model()
+    assert [n["name"] for n in cluster.nodes] == ["node-a", "node-b"]
+    assert cluster.nodes[0]["cpu"] == 16
+    assert cluster.migration_bandwidth == "0"
+    assert cluster.overcommit["cpu"] == 1600
+    assert cluster.version == "v1.8.2"
+    assert cluster.nads[0]["disable_container_interface"] is None
+    assert cluster.vmi_read is True
+
+
+def test_vmi_read_is_false_when_no_vmi_kind_was_collected():
+    snap = Snapshot(source="test")
+    _, cluster = build_model(snap, DEFAULTS)
+    assert cluster.vmi_read is False
+
+
+def test_migration_bandwidth_unset_is_empty_string_not_none():
+    snap = Snapshot(source="test")
+    snap.add("KubeVirt", [{"metadata": {"name": "kubevirt"}, "spec": {"configuration": {"migrations": {}}}}])
+    _, cluster = build_model(snap, DEFAULTS)
+    assert cluster.migration_bandwidth == ""
+
+
+def test_migration_bandwidth_none_when_kubevirt_not_read():
+    snap = Snapshot(source="test")
+    _, cluster = build_model(snap, DEFAULTS)
+    assert cluster.migration_bandwidth is None
+
+
+def test_cpu_topology_tolerates_explicit_null_values():
+    vm = {"metadata": {"namespace": "ns", "name": "app"},
+          "spec": {"template": {"spec": {"domain": {"cpu": {"sockets": None, "cores": 2, "threads": None}}}}}}
+    vms, _ = build_model(_snap_with_vm(vm), DEFAULTS)
+    r = vms[0]
+    assert r.sockets == 1 and r.cores == 2 and r.threads == 1
+
+
+def test_memory_falls_back_to_limits_when_no_guest_or_request_memory():
+    vm = {"metadata": {"namespace": "ns", "name": "app"},
+          "spec": {"template": {"spec": {"domain": {"resources": {"limits": {"memory": "8Gi"}}}}}}}
+    vms, _ = build_model(_snap_with_vm(vm), DEFAULTS)
+    assert vms[0].memory_gib == 8
+
+
+def test_win_timers_tolerates_a_null_timer_value():
+    from harvester_reports.rules.vm_rules import RULES_BY_ID
+
+    vm = {"metadata": {"namespace": "ns", "name": "win1", "labels": {"harvesterhci.io/os": "windows"}},
+          "spec": {"template": {"spec": {"domain": {"clock": {"timer": {"hpet": None}}}}}}}
+    vms, _ = build_model(_snap_with_vm(vm), DEFAULTS)
+    result = RULES_BY_ID["WIN-TIMERS"].check(vms[0], DEFAULTS)
+    assert result.status == "finding"
+
+
+def test_hyperv_feature_explicitly_disabled_counts_as_missing():
+    vm = {"metadata": {"namespace": "ns", "name": "app"},
+          "spec": {"template": {"spec": {"domain": {"features": {"hyperv": {
+              "relaxed": {"enabled": False}, "vapic": {}}}}}}}}
+    vms, _ = build_model(_snap_with_vm(vm), DEFAULTS)
+    assert "relaxed" not in vms[0].hyperv
+    assert "vapic" in vms[0].hyperv
+
+
+def test_malformed_vm_does_not_abort_the_whole_build():
+    good = {"metadata": {"namespace": "ns", "name": "ok"}, "spec": {"template": {"spec": {}}}}
+    broken = {"metadata": {"namespace": "ns", "name": "broken"},
+              "spec": {"template": {"spec": {"domain": {"cpu": {"sockets": "oops"}}}}}}
+    snap = Snapshot(source="test")
+    snap.add("VirtualMachine", [good, broken])
+    vms, cluster = build_model(snap, DEFAULTS)
+    assert [v.name for v in vms] == ["ok"]
+    assert any("ns/broken" in e for e in cluster.errors)
+
+
+def test_config_override(tmp_path):
+    f = tmp_path / "c.yaml"
+    f.write_text("dc_name_patterns: ['^ad-']\n")
+    cfg = load_config(str(f))
+    assert cfg["dc_name_patterns"] == ["^ad-"]
+    assert cfg["dc_min_vcpu"] == DEFAULTS["dc_min_vcpu"]
+
+
+def test_config_rejects_non_mapping_yaml(tmp_path):
+    f = tmp_path / "c.yaml"
+    f.write_text("- just\n- a\n- list\n")
+    with pytest.raises(ValueError):
+        load_config(str(f))
+
+
+def test_config_warns_on_unknown_keys(tmp_path, capsys):
+    f = tmp_path / "c.yaml"
+    f.write_text("dc_min_vcpu: 8\ntypo_key: 1\n")
+    cfg = load_config(str(f))
+    assert cfg["dc_min_vcpu"] == 8
+    err = capsys.readouterr().err
+    assert "typo_key" in err
+
+
+def test_unknown_os_vm_without_label_is_a_dc_candidate_not_a_dc():
+    vm = {"metadata": {"namespace": "ns", "name": "corp-dc01"}, "spec": {"template": {"spec": {}}}}
+    vms, _ = build_model(_snap_with_vm(vm), DEFAULTS)
+    r = vms[0]
+    assert r.os_family == "unknown"
+    assert r.dc_candidate is True
+    assert r.is_dc is False
+
+
+def test_linux_labelled_vm_is_never_a_dc_candidate():
+    vm = {"metadata": {"namespace": "ns", "name": "corp-dc01", "labels": {"harvesterhci.io/os": "linux"}},
+          "spec": {"template": {"spec": {}}}}
+    vms, _ = build_model(_snap_with_vm(vm), DEFAULTS)
+    r = vms[0]
+    assert r.os_family == "linux"
+    assert r.dc_candidate is False
+
+
+def test_any_non_windows_os_label_means_linux():
+    vm = {"metadata": {"namespace": "ns", "name": "app", "labels": {"harvesterhci.io/os": "custom-distro"}},
+          "spec": {"template": {"spec": {}}}}
+    vms, _ = build_model(_snap_with_vm(vm), DEFAULTS)
+    assert vms[0].os_family == "linux"
+
+
+def test_guest_osinfo_id_is_used_as_os_family_fallback_when_vmi_has_none():
+    vm = {"metadata": {"namespace": "ns", "name": "app"}, "spec": {"template": {"spec": {}}}}
+    snap = _snap_with_vm(vm)
+    snap.guest[("ns", "app")] = {"osinfo": {"os": {"id": "sles", "prettyName": "SUSE Linux Enterprise Server 15 SP7"}}}
+    vms, _ = build_model(snap, DEFAULTS)
+    r = vms[0]
+    assert r.os_family == "linux"
+    assert r.os_name == "SUSE Linux Enterprise Server 15 SP7"
+
+
+def test_guest_osinfo_mswindows_id_fallback_means_windows():
+    vm = {"metadata": {"namespace": "ns", "name": "app"}, "spec": {"template": {"spec": {}}}}
+    snap = _snap_with_vm(vm)
+    snap.guest[("ns", "app")] = {"osinfo": {"os": {"id": "mswindows"}}}
+    vms, _ = build_model(snap, DEFAULTS)
+    assert vms[0].os_family == "windows"

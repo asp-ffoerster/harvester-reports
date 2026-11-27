@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: List
+items:
+- metadata: {name: node-a}
+  status:
+    capacity: {cpu: "16", memory: 64Gi}
+    allocatable: {cpu: "16", memory: 62Gi}
+- metadata: {name: node-b}
+  status:
+    capacity: {cpu: "16", memory: 64Gi}
+    allocatable: {cpu: "16", memory: 62Gi}

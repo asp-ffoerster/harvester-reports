@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: List
+items:
+- metadata: {name: win-dc01, namespace: demo}
+  status:
+    phase: Running
+    nodeName: node-a
+    qosClass: Burstable
+    conditions:
+    - {type: AgentConnected, status: "True"}
+    guestOSInfo: {id: mswindows, prettyName: Windows Server 2022 Standard}
+- metadata: {name: win-legacy, namespace: demo}
+  status:
+    phase: Running
+    nodeName: node-b
+    qosClass: Burstable
+    conditions: []
+    guestOSInfo: {}
+- metadata: {name: linux-app, namespace: demo}
+  status:
+    phase: Running
+    nodeName: node-a
+    qosClass: Burstable
+    conditions:
+    - {type: AgentConnected, status: "True"}
+    guestOSInfo: {id: sles, prettyName: SUSE Linux Enterprise Server 15 SP7}
