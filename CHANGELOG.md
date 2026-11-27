@@ -8,7 +8,7 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 
 ## [Unreleased]
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-11-27
 
 ### Added
 
