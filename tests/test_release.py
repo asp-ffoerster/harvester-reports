@@ -1,6 +1,8 @@
 import os
 import shutil
 import subprocess
+import sys
+import zipfile
 
 import pytest
 
@@ -21,6 +23,10 @@ if not os.path.isdir(os.path.join(REPO_ROOT, ".git")):
 def _clone(tmp_path):
     clone_dir = tmp_path / "clone"
     subprocess.run(["git", "clone", "--quiet", REPO_ROOT, str(clone_dir)], check=True)
+    # test the release script of the working tree, not only the last committed one
+    shutil.copy(os.path.join(REPO_ROOT, "scripts", "release.sh"), str(clone_dir / "scripts" / "release.sh"))
+    if subprocess.run(["git", "-C", str(clone_dir), "diff", "--quiet"]).returncode != 0:
+        _commit(clone_dir, "Use the working tree release script")
     return clone_dir
 
 
@@ -40,10 +46,8 @@ def _clone_with_pending_patch(tmp_path):
     next_version = _next_patch(__version__)
     changelog = clone_dir / "CHANGELOG.md"
     text = changelog.read_text(encoding="utf-8")
-    changelog.write_text(
-        text.replace("## [Unreleased]", "## [Unreleased]\n\n## [%s] - unreleased" % next_version, 1),
-        encoding="utf-8",
-    )
+    first = text.index("\n## [") + 1  # before the first version heading, whatever its name
+    changelog.write_text(text[:first] + "## [%s] - unreleased\n\n" % next_version + text[first:], encoding="utf-8")
     _commit(clone_dir, "Add changelog entry for the next patch")
     return clone_dir, next_version
 
@@ -106,3 +110,32 @@ def test_dry_run_releases_the_next_patch_version(tmp_path):
     result = _dry_run(clone_dir, next_version)
     assert result.returncode == 0, result.stdout + result.stderr
     assert ("v" + next_version) in result.stdout + result.stderr
+
+
+def test_dry_run_announces_the_wheel_build(tmp_path):
+    clone_dir, next_version = _clone_with_pending_patch(tmp_path)
+    result = _dry_run(clone_dir, next_version)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pip wheel . --no-deps --no-build-isolation -w dist/" in result.stdout
+
+
+def _can_build_wheels():
+    try:
+        import setuptools  # noqa: F401
+    except ImportError:
+        return False
+    return subprocess.run([sys.executable, "-m", "pip", "--version"], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not _can_build_wheels(), reason="pip or setuptools missing")
+def test_wheel_contains_only_the_package(tmp_path):
+    clone_dir = _clone(tmp_path)
+    out = tmp_path / "wheel"
+    subprocess.run([sys.executable, "-m", "pip", "wheel", ".", "--no-deps", "--no-build-isolation", "-q",
+                    "-w", str(out)], cwd=str(clone_dir), check=True, capture_output=True, text=True)
+    (wheel,) = out.glob("harvester_reports-*.whl")
+    names = zipfile.ZipFile(wheel).namelist()
+    top = {n.split("/")[0] for n in names}
+    assert "harvester_reports" in top
+    assert all(t == "harvester_reports" or t.endswith(".dist-info") for t in top), top
+    assert "harvester_reports/api.py" in names and "harvester_reports/report/html.py" in names

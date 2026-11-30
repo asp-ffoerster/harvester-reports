@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Cut a release: check prerequisites, bump the version, date the changelog
-# entry, commit, tag and build the zipapp. Never pushes; the maintainer
-# reviews and pushes (and attaches dist/harvester-reports.pyz to the GitHub
-# release) afterwards.
+# entry, commit, tag, build the zipapp and the wheel. Never pushes; the
+# maintainer reviews and pushes (and attaches dist/harvester-reports.pyz and
+# the wheel to the GitHub release) afterwards.
 #
 # Usage: scripts/release.sh [--dry-run] X.Y.Z
 set -euo pipefail
@@ -92,6 +92,7 @@ if ! grep -qF "## [$version]" CHANGELOG.md; then
 fi
 
 release_date=$(date +%F)
+wheel_cmd="python3 -m pip wheel . --no-deps --no-build-isolation -w dist/"
 
 if [ "$dry_run" = "1" ]; then
     echo "dry run: would set __version__ = \"$version\" in harvester_reports/__init__.py"
@@ -99,6 +100,7 @@ if [ "$dry_run" = "1" ]; then
     echo "dry run: would run: git commit -am \"Release $version\""
     echo "dry run: would run: git tag -a $tag -m \"harvester-reports $version\""
     echo "dry run: would run: bash scripts/build-pyz.sh"
+    echo "dry run: would run: $wheel_cmd"
     exit 0
 fi
 
@@ -111,4 +113,16 @@ git commit -am "Release $version"
 git tag -a "$tag" -m "harvester-reports $version"
 bash scripts/build-pyz.sh
 
+wheel=""
+if python3 -m pip --version >/dev/null 2>&1 && python3 -c "import setuptools" >/dev/null 2>&1; then
+    $wheel_cmd
+    wheel="$root/dist/harvester_reports-$version-py3-none-any.whl"
+else
+    echo "warning: pip or setuptools missing, wheel not built; install them and run: $wheel_cmd" >&2
+fi
+
 echo "released $version, tagged $tag (not pushed; push the branch and the tag after review)"
+echo "artifact: $root/dist/harvester-reports.pyz"
+if [ -n "$wheel" ]; then
+    echo "artifact: $wheel"
+fi
