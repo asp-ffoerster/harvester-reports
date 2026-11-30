@@ -12,7 +12,8 @@ def test_audit_bundle_end_to_end(tmp_path):
     for name in ("report.html", "report.json", "vms.csv", "findings.csv"):
         assert (tmp_path / name).exists()
     doc = json.load(open(tmp_path / "report.json"))
-    ids = {f["rule_id"] for f in doc["findings"]}
+    assert doc["schema_version"] == 1 and doc["clusters"][0]["name"] == "demo"
+    ids = {f["rule_id"] for f in doc["clusters"][0]["findings"]}
     assert {"HW-EMULATED-NIC", "HW-EMULATED-DISK", "WIN-HYPERV", "DC-SIZING", "AGENT-MISSING",
             "NAD-CONTAINER-IF", "MIGRATION-BANDWIDTH"} <= ids
 
@@ -38,3 +39,71 @@ def test_live_audit_reports_missing_kubectl_cleanly(tmp_path, monkeypatch, capsy
     captured = capsys.readouterr()
     assert captured.err.strip() == "error: " + KUBECTL_NOT_FOUND
     assert "Traceback" not in captured.err
+
+
+def test_audit_files_match_the_renderers(tmp_path):
+    from harvester_reports import AuditResult, render_csv, render_html
+    assert main(["audit", "--bundle", FIXTURE, "--cluster-name", "demo", "--out", str(tmp_path)]) == 0
+    result = AuditResult.from_dict(json.load(open(tmp_path / "report.json")))
+    assert (tmp_path / "report.html").read_text(encoding="utf-8") == render_html(result)
+    with open(tmp_path / "vms.csv", newline="", encoding="utf-8") as fh:
+        assert fh.read() == render_csv(result)["vms.csv"]
+
+
+def test_merge_end_to_end(tmp_path, capsys):
+    a, b, out = tmp_path / "a", tmp_path / "b", tmp_path / "m"
+    assert main(["audit", "--bundle", FIXTURE, "--cluster-name", "demo", "--out", str(a)]) == 0
+    assert main(["audit", "--bundle", FIXTURE, "--cluster-name", "demo2", "--out", str(b)]) == 0
+    rc = main(["merge", str(a / "report.json"), str(b / "report.json"), "--out", str(out)])
+    assert rc == 0
+    for name in ("report.html", "report.json", "vms.csv", "findings.csv"):
+        assert (out / name).exists()
+    doc = json.load(open(out / "report.json"))
+    assert [c["name"] for c in doc["clusters"]] == ["demo", "demo2"]
+    assert "2 clusters" in (out / "report.html").read_text(encoding="utf-8")
+
+
+def test_merge_duplicate_names_prints_error(tmp_path, capsys):
+    a = tmp_path / "a"
+    assert main(["audit", "--bundle", FIXTURE, "--cluster-name", "demo", "--out", str(a)]) == 0
+    capsys.readouterr()
+    rc = main(["merge", str(a / "report.json"), str(a / "report.json"), "--out", str(tmp_path / "m")])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and "demo" in err and "Traceback" not in err
+
+
+def test_merge_unreadable_report_prints_error_without_content(tmp_path, capsys):
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json hidden-content", encoding="utf-8")
+    rc = main(["merge", str(bad), str(tmp_path / "missing.json"), "--out", str(tmp_path / "m")])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and "hidden-content" not in err
+
+
+def test_cli_error_path_for_a_missing_bundle(tmp_path, capsys):
+    rc = main(["audit", "--bundle", str(tmp_path / "nope"), "--out", str(tmp_path / "o")])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and "Traceback" not in err
+
+
+def test_cli_bad_config_prints_error(tmp_path, capsys):
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("- a list\n", encoding="utf-8")
+    rc = main(["audit", "--bundle", FIXTURE, "--config", str(cfg), "--out", str(tmp_path / "o")])
+    assert rc == 1
+    assert capsys.readouterr().err.startswith("error: ")
+
+
+def test_cli_partial_errors_are_printed_as_warnings(tmp_path, capsys, monkeypatch):
+    import subprocess
+
+    def fake_run(cmd, **kwargs):
+        if "nodes" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Forbidden")
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"items": []}', stderr="")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    main(["audit", "--kubeconfig", "kc", "--no-guest", "--out", str(tmp_path)])
+    assert "warning: Node: Forbidden" in capsys.readouterr().err

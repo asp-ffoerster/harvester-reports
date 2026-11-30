@@ -1,62 +1,120 @@
 import csv
+import io
 import json
 import os
+import re
 
-from harvester_reports.config import DEFAULTS
-from harvester_reports.model import build_model
-from harvester_reports.report.html import write_html
-from harvester_reports.report.tabular import write_csv, write_json
-from harvester_reports.rules.base import all_rules, run_rules
-from harvester_reports.sources.bundle import load_bundle
+import pytest
+
+from harvester_reports import AuditResult, ClusterAudit, audit, merge, render_csv, render_html, render_json
+from harvester_reports.model import ClusterFacts, VMRecord
+from harvester_reports.rules.base import Finding
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "bundle")
-META = {"cluster": "demo", "source": "bundle", "generated": "2026-01-01T00:00:00Z", "version": "0.1.0"}
+SCRIPT_RE = re.compile(r"<script\b.*?</script>", re.S | re.I)
 
 
-def build(tmp_path):
-    vms, cluster = build_model(load_bundle(FIXTURE), DEFAULTS)
-    findings, counts = run_rules(vms, cluster, DEFAULTS)
-    write_csv(str(tmp_path), vms, findings)
-    write_json(str(tmp_path), META, vms, cluster, findings, counts)
-    write_html(str(tmp_path), META, vms, cluster, findings, counts, all_rules())
-    return findings
+@pytest.fixture(scope="module")
+def single():
+    return audit(bundle=FIXTURE, cluster_name="demo")
 
 
-def test_tabular_outputs(tmp_path):
-    findings = build(tmp_path)
-    rows = list(csv.DictReader(open(tmp_path / "vms.csv")))
-    assert {r["name"] for r in rows} == {"win-dc01", "win-legacy", "linux-app"}
-    assert "nic_models" in rows[0]
-    frows = list(csv.DictReader(open(tmp_path / "findings.csv")))
-    assert len(frows) == len(findings)
-    doc = json.load(open(tmp_path / "report.json"))
-    assert doc["meta"]["cluster"] == "demo" and len(doc["vms"]) == 3
+@pytest.fixture(scope="module")
+def multi():
+    return merge([audit(bundle=FIXTURE, cluster_name="alpha"), audit(bundle=FIXTURE, cluster_name="beta")])
 
 
-def test_html_is_self_contained_and_escaped(tmp_path):
-    build(tmp_path)
-    html = open(tmp_path / "report.html", encoding="utf-8").read()
+def test_html_is_self_contained_and_escaped(single):
+    html = render_html(single)
     assert "<script src=" not in html and "<link " not in html
     assert "HW-EMULATED-NIC" in html and "win-legacy" in html
     assert "WIN-HYPERV" in html
     assert "\u2014" not in html and "\u2192" not in html
 
 
-def test_html_scroll_wrapper_and_code_rendering(tmp_path):
-    build(tmp_path)
-    html = open(tmp_path / "report.html", encoding="utf-8").read()
+def test_html_loads_no_external_resource(multi):
+    html = render_html(multi)
+    for needle in ("src=", "url(", "@import", "<link"):
+        assert needle not in html, needle
+    hrefs = re.findall(r"href=['\"]([^'\"]*)['\"]", html)
+    assert hrefs and all(h.startswith("https://") for h in hrefs)
+    assert all(re.search(r"<a href=['\"]%s['\"]" % re.escape(h), html) for h in hrefs)
+
+
+def test_html_scroll_wrapper_and_code_rendering(single):
+    html = render_html(single)
     assert "<div class='scroll'>" in html
     assert "<code>bus: virtio</code>" in html
 
 
-def test_html_findings_by_rule_order(tmp_path):
-    build(tmp_path)
-    html = open(tmp_path / "report.html", encoding="utf-8").read()
+def test_html_findings_by_rule_order(single):
+    html = render_html(single)
     assert html.index("AGENT-MISSING") < html.index("MET-CPU-THROTTLE")
 
 
-def test_html_vm_table_booleans_as_yes_no(tmp_path):
-    build(tmp_path)
-    html = open(tmp_path / "report.html", encoding="utf-8").read()
+def test_html_vm_table_booleans_as_yes_no(single):
+    html = render_html(single)
     assert ">yes<" in html or ">no<" in html
     assert ">True<" not in html
+
+
+def test_html_header_and_kpis(single, multi):
+    html = render_html(single)
+    assert single.tool_version in html and single.generated_at in html
+    assert "1 cluster" in html
+    m = render_html(multi)
+    assert "2 clusters" in m
+
+
+def test_html_multi_cluster_sections_and_cluster_columns(multi):
+    html = render_html(multi)
+    assert "alpha" in html and "beta" in html
+    assert html.count("<section class='cluster'") == 2
+    vm_table = html[html.index("id='vms'"):]
+    assert "<th>cluster</th>" in vm_table
+    assert vm_table.index("alpha") < vm_table.index("beta")
+    findings_part = html[html.index("Findings by rule"):html.index("id='vms'")]
+    assert "<th>Cluster</th>" in findings_part
+
+
+def test_html_single_cluster_findings_have_no_cluster_column(single):
+    html = render_html(single)
+    assert "<th>Cluster</th>" not in html
+
+
+def test_html_works_without_scripts(multi):
+    html = render_html(multi)
+    stripped = SCRIPT_RE.sub("", html)
+    assert "<script" not in stripped.lower()
+    assert not re.search(r"\son[a-z]+\s*=", stripped, re.I)
+    assert "<input" not in stripped.lower()
+    assert "<details" in stripped and "<summary" in stripped
+    # the filter control is created by the script at load time
+    assert "createElement('input')" in html
+
+
+def test_html_shows_error_messages_per_cluster():
+    facts = ClusterFacts(errors=[{"code": "read_failed", "message": "Node: Forbidden <x>", "kind": "Node"}])
+    c = ClusterAudit(name="c1", source="live", harvester_version=None, vms=[], cluster=facts,
+                     findings=[], counts={}, errors=list(facts.errors))
+    html = render_html(AuditResult("0.1.0", "2026-01-01T00:00:00Z", [], [c]))
+    assert "Data not collected (1)" in html and "Node: Forbidden &lt;x&gt;" in html
+    assert "read_failed" not in html.split("Data not collected")[0]
+
+
+def test_render_csv_has_a_cluster_column(multi):
+    out = render_csv(multi)
+    assert set(out) == {"vms.csv", "findings.csv"}
+    vms = list(csv.reader(io.StringIO(out["vms.csv"])))
+    assert vms[0][0] == "cluster" and "nic_models" in vms[0]
+    assert {r[0] for r in vms[1:]} == {"alpha", "beta"}
+    assert len(vms) == 1 + 6
+    findings = list(csv.reader(io.StringIO(out["findings.csv"])))
+    assert findings[0] == ["cluster", "rule_id", "severity", "target", "detail"]
+    assert len(findings) - 1 == sum(len(c.findings) for c in multi.clusters)
+
+
+def test_render_json_is_the_dict_form(single):
+    text = render_json(single)
+    assert text == json.dumps(single.to_dict(), indent=2)
+    assert AuditResult.from_dict(json.loads(text)) == single

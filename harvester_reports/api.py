@@ -14,6 +14,7 @@ from typing import Callable, Iterable, List, Optional
 
 from harvester_reports import __version__
 from harvester_reports.errors import ConfigError, SourceError, make_error, read_error_reason
+from harvester_reports.report import render_csv, render_html, render_json  # noqa: F401 (public API)
 
 SCHEMA_VERSION = 1
 Progress = Optional[Callable[[str, str], None]]

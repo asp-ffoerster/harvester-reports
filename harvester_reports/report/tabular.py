@@ -1,7 +1,7 @@
+"""CSV and JSON renderers: they return strings, the caller writes the files."""
 import csv
-import dataclasses
+import io
 import json
-import os
 
 VM_COLUMNS = ["namespace", "name", "os_family", "os_name", "running", "node", "vcpu", "memory_gib", "cpu_model",
               "dedicated_cpu", "hyperv_count", "timers", "nic_models", "multiqueue", "disk_buses", "cpu_limit",
@@ -35,28 +35,26 @@ def _csv_safe(value):
     return "'" + text if text[:1] in FORMULA_PREFIXES else value
 
 
-def write_csv(out_dir, vms, findings) -> None:
-    os.makedirs(out_dir, exist_ok=True)
-    with open(os.path.join(out_dir, "vms.csv"), "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=VM_COLUMNS)
-        w.writeheader()
-        for vm in vms:
-            w.writerow({k: _csv_safe(v) for k, v in vm_row(vm).items()})
-    with open(os.path.join(out_dir, "findings.csv"), "w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh)
-        w.writerow(["rule_id", "severity", "target", "detail"])
-        for f in findings:
-            w.writerow([f.rule_id, f.severity, _csv_safe(f.target), _csv_safe(f.detail)])
+def _csv_text(header, rows) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(header)
+    w.writerows(rows)
+    return buf.getvalue()
 
 
-def write_json(out_dir, meta, vms, cluster, findings, counts) -> None:
-    os.makedirs(out_dir, exist_ok=True)
+def render_csv(result) -> dict:
+    """{"vms.csv": str, "findings.csv": str}; the first column is the cluster name."""
+    vm_rows, finding_rows = [], []
+    for c in result.clusters:
+        for vm in c.vms:
+            row = vm_row(vm)
+            vm_rows.append([_csv_safe(c.name)] + [_csv_safe(row[k]) for k in VM_COLUMNS])
+        for f in c.findings:
+            finding_rows.append([_csv_safe(c.name), f.rule_id, f.severity, _csv_safe(f.target), _csv_safe(f.detail)])
+    return {"vms.csv": _csv_text(["cluster"] + VM_COLUMNS, vm_rows),
+            "findings.csv": _csv_text(["cluster", "rule_id", "severity", "target", "detail"], finding_rows)}
 
-    def plain(obj):
-        d = dataclasses.asdict(obj)
-        return {k: (sorted(v) if isinstance(v, set) else v) for k, v in d.items()}
 
-    doc = {"meta": meta, "cluster": plain(cluster), "vms": [plain(v) for v in vms],
-           "findings": [dataclasses.asdict(f) for f in findings], "counts": counts}
-    with open(os.path.join(out_dir, "report.json"), "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2, default=str)
+def render_json(result) -> str:
+    return json.dumps(result.to_dict(), indent=2)

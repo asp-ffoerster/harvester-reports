@@ -1,19 +1,13 @@
 import argparse
-import datetime
+import json
+import os
 import sys
 from typing import List, Optional
 
 from harvester_reports import __version__
-from harvester_reports.config import load_config
-from harvester_reports.drivers import apply_drivers, load_driver_csv
-from harvester_reports.metrics import collect_metrics
-from harvester_reports.model import build_model
-from harvester_reports.report.html import write_html
-from harvester_reports.report.tabular import write_csv, write_json
-from harvester_reports.rules.base import all_rules, run_rules
-from harvester_reports.sources.bundle import load_bundle
-from harvester_reports.errors import HarvesterReportsError
-from harvester_reports.sources.live import load_live
+from harvester_reports.api import AuditResult, audit, merge
+from harvester_reports.errors import ConfigError, HarvesterReportsError, read_error_reason
+from harvester_reports.report import render_csv, render_html, render_json
 
 
 def parser() -> argparse.ArgumentParser:
@@ -33,43 +27,72 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--config", help="YAML file overriding thresholds")
     a.add_argument("--cluster-name", default="cluster", help="name shown in the report")
     a.add_argument("--out", required=True, help="output directory")
+    m = sub.add_parser("merge", help="combine report.json files of several clusters into one report")
+    m.add_argument("reports", nargs="+", help="report.json files written by audit (or merge)")
+    m.add_argument("--out", required=True, help="output directory")
     return p
+
+
+def write_reports(out_dir: str, result: AuditResult) -> None:
+    os.makedirs(out_dir, exist_ok=True)
+    files = {"report.html": render_html(result), "report.json": render_json(result)}
+    files.update(render_csv(result))
+    for name, text in files.items():
+        # newline="" keeps the CSV line endings chosen by the csv module
+        with open(os.path.join(out_dir, name), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+
+
+def _read_text(path: str, what: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError("cannot read %s %s: %s" % (what, path, read_error_reason(exc)))
+
+
+def _audit(args) -> int:
+    token = _read_text(args.prometheus_token_file, "token file").strip() if args.prometheus_token_file else None
+    result = audit(kubeconfig=args.kubeconfig, bundle=args.bundle, cluster_name=args.cluster_name,
+                   config=args.config, context=args.context, guest=not args.no_guest,
+                   drivers_csv=args.drivers_csv, prometheus_url=args.prometheus, prometheus_token=token,
+                   window=args.window)
+    write_reports(args.out, result)
+    cluster = result.clusters[0]
+    print("%d VMs, %d findings, report in %s/report.html" % (len(cluster.vms), len(cluster.findings), args.out))
+    for err in cluster.errors:
+        print("warning: " + err["message"], file=sys.stderr)
+    return 0 if cluster.vms else 1
+
+
+def _load_report(path: str) -> AuditResult:
+    try:
+        doc = json.loads(_read_text(path, "report"))
+    except ValueError as exc:
+        if isinstance(exc, ConfigError):
+            raise
+        raise ConfigError("%s is not valid JSON" % path)
+    try:
+        return AuditResult.from_dict(doc)
+    except ConfigError as exc:
+        raise ConfigError("%s: %s" % (path, exc))
+
+
+def _merge(args) -> int:
+    result = merge(_load_report(p) for p in args.reports)
+    write_reports(args.out, result)
+    print("%d clusters, %d VMs, report in %s/report.html"
+          % (len(result.clusters), sum(len(c.vms) for c in result.clusters), args.out))
+    return 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
     try:
-        return _audit(args)
+        return _merge(args) if args.command == "merge" else _audit(args)
     except HarvesterReportsError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 1
-
-
-def _audit(args) -> int:
-    config = load_config(args.config)
-    if args.bundle:
-        snap = load_bundle(args.bundle)
-    else:
-        snap = load_live(args.kubeconfig, args.context, guest=not args.no_guest)
-    vms, cluster = build_model(snap, config)
-    if args.drivers_csv:
-        apply_drivers(vms, load_driver_csv(args.drivers_csv))
-    if args.prometheus:
-        token = None
-        if args.prometheus_token_file:
-            with open(args.prometheus_token_file, encoding="utf-8") as fh:
-                token = fh.read().strip()
-        cluster.errors.extend(collect_metrics(vms, args.prometheus, token, args.window))
-    findings, counts = run_rules(vms, cluster, config)
-    meta = {"cluster": args.cluster_name, "source": snap.source, "version": __version__,
-            "generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-    write_csv(args.out, vms, findings)
-    write_json(args.out, meta, vms, cluster, findings, counts)
-    write_html(args.out, meta, vms, cluster, findings, counts, all_rules())
-    print("%d VMs, %d findings, report in %s/report.html" % (len(vms), len(findings), args.out))
-    for err in cluster.errors:
-        print("warning: " + err["message"], file=sys.stderr)
-    return 0 if vms else 1
 
 
 if __name__ == "__main__":
