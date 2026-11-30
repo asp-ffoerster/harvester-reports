@@ -14,7 +14,10 @@ from typing import Callable, Iterable, List, Optional
 
 from harvester_reports import __version__
 from harvester_reports.errors import ConfigError, SourceError, make_error, read_error_reason
+from harvester_reports.model import ClusterFacts
 from harvester_reports.report import render_csv, render_html, render_json  # noqa: F401 (public API)
+
+RULE_SEVERITIES = ("critical", "warning", "info")
 
 SCHEMA_VERSION = 1
 Progress = Optional[Callable[[str, str], None]]
@@ -26,7 +29,7 @@ class ClusterAudit:
     source: str  # "live" | "bundle"
     harvester_version: Optional[str]
     vms: list = field(default_factory=list)       # List[VMRecord]
-    cluster: object = None                         # ClusterFacts
+    cluster: ClusterFacts = field(default_factory=ClusterFacts)
     findings: list = field(default_factory=list)  # List[Finding]
     counts: dict = field(default_factory=dict)    # rule id -> {"pass", "finding", "na"}
     errors: List[dict] = field(default_factory=list)  # structured errors, see errors.py
@@ -67,10 +70,10 @@ class AuditResult:
             raise ConfigError("unsupported report schema_version %r (this version reads %d)" % (version, SCHEMA_VERSION))
         try:
             return cls(tool_version=d.get("tool_version", ""), generated_at=d.get("generated_at", ""),
-                       rules=[dict(r) for r in d.get("rules") or []],
+                       rules=[_validate_rule(r) for r in d.get("rules") or []],
                        clusters=[_cluster_from_dict(c) for c in d.get("clusters") or []])
-        except (TypeError, AttributeError, KeyError) as exc:
-            raise ConfigError("malformed report: %s" % type(exc).__name__)
+        except (TypeError, AttributeError, KeyError, ValueError) as exc:
+            raise ConfigError("malformed report: %s" % exc)
 
 
 def _json_safe(obj):
@@ -98,6 +101,17 @@ def _build(cls, data: dict):
     return cls(**kwargs)
 
 
+def _validate_rule(r: dict) -> dict:
+    if not isinstance(r, dict):
+        raise ValueError("a rule must be a mapping, got %s" % type(r).__name__)
+    missing = [k for k in ("id", "severity", "title") if k not in r]
+    if missing:
+        raise ValueError("rule missing required key(s): %s" % ", ".join(missing))
+    if r["severity"] not in RULE_SEVERITIES:
+        raise ValueError("rule %r has an invalid severity: %r" % (r.get("id"), r["severity"]))
+    return dict(r)
+
+
 def _normalise_error(err) -> dict:
     if isinstance(err, dict) and "code" in err and "message" in err:
         return dict(err)
@@ -118,7 +132,6 @@ def _normalise_error(err) -> dict:
 
 
 def _facts_from_dict(data: dict):
-    from harvester_reports.model import ClusterFacts
     facts = _build(ClusterFacts, data or {})
     facts.errors = [_normalise_error(e) for e in facts.errors]
     return facts
@@ -145,8 +158,8 @@ def _from_legacy(d: dict) -> AuditResult:
         vms, facts, findings = _cluster_parts(d.get("vms"), d.get("cluster"), d.get("findings"))
         cluster = ClusterAudit(name=meta.get("cluster") or "cluster", source=meta.get("source", ""),
                                harvester_version=facts.version, vms=vms, cluster=facts, findings=findings,
-                               counts=dict(d.get("counts") or {}), errors=list(facts.errors))
-    except (TypeError, AttributeError, KeyError) as exc:
+                               counts=dict(d.get("counts") or {}), errors=copy.deepcopy(facts.errors))
+    except (TypeError, AttributeError, KeyError, ValueError) as exc:
         raise ConfigError("malformed 0.1.0 report: %s" % type(exc).__name__)
     return AuditResult(tool_version=meta.get("version", ""), generated_at=meta.get("generated", ""),
                        rules=rules_catalog(), clusters=[cluster])
@@ -225,7 +238,7 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
     notify("rules", "running the rules on %d VMs" % len(vms))
     findings, counts = run_rules(vms, facts, cfg)
     cluster = ClusterAudit(name=name, source=snap.source, harvester_version=facts.version, vms=vms,
-                           cluster=facts, findings=findings, counts=counts, errors=list(facts.errors))
+                           cluster=facts, findings=findings, counts=counts, errors=copy.deepcopy(facts.errors))
     result = AuditResult(tool_version=__version__, generated_at=_now(), rules=rules_catalog(), clusters=[cluster])
     notify("done", "%d VMs, %d findings" % (len(vms), len(findings)))
     return result

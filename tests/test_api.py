@@ -206,3 +206,45 @@ def test_merge_refuses_duplicate_cluster_names():
 def test_merge_of_nothing_is_a_config_error():
     with pytest.raises(ConfigError):
         merge([])
+
+
+def test_from_dict_rejects_a_malformed_rule_entry():
+    d = audit(bundle=FIXTURE).to_dict()
+    d["rules"][0] = {"id": "ONLY-ID"}  # missing severity and title
+    with pytest.raises(ConfigError):
+        AuditResult.from_dict(d)
+    d2 = audit(bundle=FIXTURE).to_dict()
+    d2["rules"][0] = {"id": "X", "severity": "nope", "title": "t"}  # invalid severity
+    with pytest.raises(ConfigError):
+        AuditResult.from_dict(d2)
+
+
+def test_cluster_audit_cluster_defaults_to_fresh_facts_so_to_dict_never_crashes():
+    c = ClusterAudit(name="x", source="bundle", harvester_version=None)
+    assert isinstance(c.cluster, ClusterFacts)
+    result = AuditResult(tool_version="t", generated_at="2026-01-01T00:00:00Z", rules=[], clusters=[c])
+    result.to_dict()  # must not raise
+
+
+def test_cluster_errors_are_independent_of_cluster_facts_errors(monkeypatch, tmp_path):
+    kubeconfig = tmp_path / "kc"
+    kubeconfig.write_text("", encoding="utf-8")
+
+    def fake_run(cmd, **kwargs):
+        if "nodes" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Forbidden")
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"items": []}', stderr="")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = audit(kubeconfig=str(kubeconfig), guest=False)
+    cluster = result.clusters[0]
+    assert cluster.errors, "sanity: there should be a partial error to mutate"
+    cluster.cluster.errors[0]["message"] = "mutated"
+    assert cluster.errors[0]["message"] != "mutated"
+    cluster.cluster.errors.append({"code": "x", "message": "extra"})
+    assert len(cluster.errors) != len(cluster.cluster.errors)
+
+
+def test_unknown_config_key_is_a_warning_not_a_print(capsys):
+    with pytest.warns(UserWarning, match="unknown_key"):
+        audit(bundle=FIXTURE, config={"unknown_key": 1})
+    assert capsys.readouterr().err == ""

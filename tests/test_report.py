@@ -102,6 +102,15 @@ def test_html_shows_error_messages_per_cluster():
     assert "read_failed" not in html.split("Data not collected")[0]
 
 
+def test_html_reference_with_a_non_http_scheme_is_plain_text_not_a_link(single):
+    result = audit(bundle=FIXTURE, cluster_name="demo")
+    result.rules = [dict(result.rules[0], references=["javascript:alert(1)"])] + result.rules[1:]
+    html = render_html(result)
+    assert "javascript:alert(1)" in html
+    assert "<a href='javascript:alert(1)'" not in html
+    assert "<a href=\"javascript:alert(1)\"" not in html
+
+
 def test_render_csv_has_a_cluster_column(multi):
     out = render_csv(multi)
     assert set(out) == {"vms.csv", "findings.csv"}

@@ -49,6 +49,15 @@ def md_code(text) -> str:
     return CODE_RE.sub(lambda m: "<code>%s</code>" % m.group(1), e(text))
 
 
+def reference_link(u) -> str:
+    """A reference is a clickable link only for http(s); anything else is plain escaped text
+    (a rule reference can come from a deserialised report, never trust its scheme)."""
+    text = str(u)
+    if text.startswith("http://") or text.startswith("https://"):
+        return "<a href='%s'>%s</a>" % (e(text), e(text))
+    return e(text)
+
+
 def vm_cell(v) -> str:
     """Render a VM table cell: booleans as yes/no, everything else escaped as usual."""
     if isinstance(v, bool):
@@ -109,7 +118,7 @@ def _rules_section(result, multi) -> str:
                       "yes" if rule.get("restart") else "no"))
         if rule.get("references"):
             out.append("<p><b>References.</b> %s</p>"
-                       % ", ".join("<a href='%s'>%s</a>" % (e(u), e(u)) for u in rule["references"]))
+                       % ", ".join(reference_link(u) for u in rule["references"]))
         if items:
             head = "<th>Cluster</th>" if multi else ""
             out.append("<table><tr>%s<th>Target</th><th>Detail</th></tr>%s</table>" % (head, "".join(
