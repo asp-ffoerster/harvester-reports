@@ -19,8 +19,10 @@ def test_cli_imports_and_runs_a_live_audit_without_pyyaml(monkeypatch, tmp_path)
         return "{\"items\": []}"
 
     monkeypatch.setattr("harvester_reports.sources.live.make_runner", lambda *a, **k: fake_runner)
+    kubeconfig = tmp_path / "kubeconfig"
+    kubeconfig.write_text("", encoding="utf-8")
 
-    rc = cli.main(["audit", "--kubeconfig", "x", "--cluster-name", "demo", "--out", str(tmp_path)])
+    rc = cli.main(["audit", "--kubeconfig", str(kubeconfig), "--cluster-name", "demo", "--out", str(tmp_path)])
     assert rc == 1  # no VirtualMachine objects, but no ImportError either
     assert (tmp_path / "report.html").exists()
 

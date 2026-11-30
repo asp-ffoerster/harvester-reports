@@ -106,7 +106,9 @@ def test_progress_callback_exceptions_propagate():
         audit(bundle=FIXTURE, progress=cb)
 
 
-def test_live_timeout_is_a_partial_error_not_a_crash(monkeypatch):
+def test_live_timeout_is_a_partial_error_not_a_crash(monkeypatch, tmp_path):
+    kubeconfig = tmp_path / "kc"
+    kubeconfig.write_text("", encoding="utf-8")
     seen = []
 
     def fake_run(cmd, **kwargs):
@@ -115,7 +117,7 @@ def test_live_timeout_is_a_partial_error_not_a_crash(monkeypatch):
             raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
         return subprocess.CompletedProcess(cmd, 0, stdout='{"items": []}', stderr="")
     monkeypatch.setattr(subprocess, "run", fake_run)
-    result = audit(kubeconfig="kc", timeout=5, guest=False)
+    result = audit(kubeconfig=str(kubeconfig), timeout=5, guest=False)
     assert set(seen) == {5}
     codes = [(e["code"], e.get("kind")) for e in result.clusters[0].errors]
     assert ("read_timeout", "VirtualMachineInstance") in codes
@@ -126,6 +128,12 @@ def test_live_audit_never_uses_the_kubeconfig_env(monkeypatch):
     monkeypatch.setenv("KUBECONFIG", "/somewhere")
     with pytest.raises(ConfigError):
         audit(bundle=None)
+
+
+def test_live_audit_requires_an_existing_kubeconfig_file(tmp_path):
+    missing = tmp_path / "missing"
+    with pytest.raises(ConfigError, match="kubeconfig not found"):
+        audit(kubeconfig=str(missing))
 
 
 def test_round_trip_is_exact():

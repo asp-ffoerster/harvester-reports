@@ -225,8 +225,11 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
         except ImportError as exc:
             raise SourceError(str(exc))
     else:
+        kubeconfig = os.fspath(kubeconfig)
+        if not os.path.isfile(kubeconfig):
+            raise ConfigError("kubeconfig not found: %s" % kubeconfig)
         notify("read", "reading the cluster through kubectl")
-        snap = load_live(os.fspath(kubeconfig), context, guest=guest, timeout=timeout)
+        snap = load_live(kubeconfig, context, guest=guest, timeout=timeout)
 
     notify("model", "normalising %d VM objects" % len(snap.objects.get("VirtualMachine", [])))
     vms, facts = build_model(snap, cfg)

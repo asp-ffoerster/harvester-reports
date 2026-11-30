@@ -34,7 +34,9 @@ def test_live_audit_reports_missing_kubectl_cleanly(tmp_path, monkeypatch, capsy
         raise SourceError(KUBECTL_NOT_FOUND, code="kubectl_missing")
 
     monkeypatch.setattr("harvester_reports.sources.live.make_runner", lambda *a, **k: fake_runner)
-    rc = main(["audit", "--kubeconfig", "x", "--cluster-name", "demo", "--out", str(tmp_path)])
+    kubeconfig = tmp_path / "kubeconfig"
+    kubeconfig.write_text("", encoding="utf-8")
+    rc = main(["audit", "--kubeconfig", str(kubeconfig), "--cluster-name", "demo", "--out", str(tmp_path / "out")])
     assert rc == 1
     captured = capsys.readouterr()
     assert captured.err.strip() == "error: " + KUBECTL_NOT_FOUND
@@ -114,5 +116,7 @@ def test_cli_partial_errors_are_printed_as_warnings(tmp_path, capsys, monkeypatc
             return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Forbidden")
         return subprocess.CompletedProcess(cmd, 0, stdout='{"items": []}', stderr="")
     monkeypatch.setattr(subprocess, "run", fake_run)
-    main(["audit", "--kubeconfig", "kc", "--no-guest", "--out", str(tmp_path)])
+    kubeconfig = tmp_path / "kubeconfig"
+    kubeconfig.write_text("", encoding="utf-8")
+    main(["audit", "--kubeconfig", str(kubeconfig), "--no-guest", "--out", str(tmp_path / "out")])
     assert "warning: Node: Forbidden" in capsys.readouterr().err
