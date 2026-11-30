@@ -97,6 +97,15 @@ def test_cli_bad_config_prints_error(tmp_path, capsys):
     assert capsys.readouterr().err.startswith("error: ")
 
 
+def test_cli_unknown_config_key_prints_a_warning_line(tmp_path, capsys):
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("unknown_key: 1\n", encoding="utf-8")
+    rc = main(["audit", "--bundle", FIXTURE, "--config", str(cfg), "--out", str(tmp_path / "o")])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "warning: " in err and "unknown_key" in err
+
+
 def test_cli_partial_errors_are_printed_as_warnings(tmp_path, capsys, monkeypatch):
     import subprocess
 

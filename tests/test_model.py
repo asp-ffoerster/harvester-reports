@@ -161,10 +161,10 @@ def test_config_rejects_non_mapping_yaml(tmp_path):
 def test_config_warns_on_unknown_keys(tmp_path, capsys):
     f = tmp_path / "c.yaml"
     f.write_text("dc_min_vcpu: 8\ntypo_key: 1\n")
-    cfg = load_config(str(f))
+    with pytest.warns(UserWarning, match="typo_key"):
+        cfg = load_config(str(f))
     assert cfg["dc_min_vcpu"] == 8
-    err = capsys.readouterr().err
-    assert "typo_key" in err
+    assert capsys.readouterr().err == ""
 
 
 def test_unknown_os_vm_without_label_is_a_dc_candidate_not_a_dc():

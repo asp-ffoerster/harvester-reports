@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import sys
+import warnings
 from typing import List, Optional
 
 from harvester_reports import __version__
@@ -53,10 +54,14 @@ def _read_text(path: str, what: str) -> str:
 
 def _audit(args) -> int:
     token = _read_text(args.prometheus_token_file, "token file").strip() if args.prometheus_token_file else None
-    result = audit(kubeconfig=args.kubeconfig, bundle=args.bundle, cluster_name=args.cluster_name,
-                   config=args.config, context=args.context, guest=not args.no_guest,
-                   drivers_csv=args.drivers_csv, prometheus_url=args.prometheus, prometheus_token=token,
-                   window=args.window)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = audit(kubeconfig=args.kubeconfig, bundle=args.bundle, cluster_name=args.cluster_name,
+                       config=args.config, context=args.context, guest=not args.no_guest,
+                       drivers_csv=args.drivers_csv, prometheus_url=args.prometheus, prometheus_token=token,
+                       window=args.window)
+    for w in caught:
+        print("warning: %s" % w.message, file=sys.stderr)
     write_reports(args.out, result)
     cluster = result.clusters[0]
     print("%d VMs, %d findings, report in %s/report.html" % (len(cluster.vms), len(cluster.findings), args.out))

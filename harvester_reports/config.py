@@ -1,7 +1,7 @@
 """Default thresholds, overridable by a YAML file or a dict."""
 import copy
 import re
-import sys
+import warnings
 from typing import Optional
 
 from harvester_reports.errors import ConfigError, read_error_reason
@@ -52,7 +52,7 @@ def merge_config(data, origin: str = "config") -> dict:
         raise ConfigError("%s: expected a mapping of thresholds, got %s" % (origin, type(data).__name__))
     unknown = sorted(str(k) for k in set(data) - set(DEFAULTS))
     if unknown:
-        print("warning: %s: unknown config key(s): %s" % (origin, ", ".join(unknown)), file=sys.stderr)
+        warnings.warn("%s: unknown config key(s): %s" % (origin, ", ".join(unknown)), UserWarning, stacklevel=2)
     for key, value in data.items():
         if key in DEFAULTS:
             _check_value(key, value, origin)
