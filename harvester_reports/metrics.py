@@ -2,10 +2,12 @@
 import json
 import math
 import re
+import socket
 import urllib.parse
 import urllib.request
 from typing import Callable, List, Optional
 
+from harvester_reports.errors import make_error
 from harvester_reports.rules.base import Result, Rule
 
 QUERIES = {
@@ -17,24 +19,31 @@ QUERIES = {
 LAUNCHER = re.compile(r"^virt-launcher-(?P<vm>.+)-[a-z0-9]{5}$")
 
 
-def http_fetch(url: str, params: dict, token: Optional[str] = None) -> dict:
+def http_fetch(url: str, params: dict, token: Optional[str] = None, timeout: float = 60) -> dict:
     req = urllib.request.Request(url.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode(params))
     if token:
         req.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.load(resp)
 
 
+def _is_timeout(exc: Exception) -> bool:
+    timeouts = (socket.timeout, TimeoutError)
+    return isinstance(exc, timeouts) or isinstance(getattr(exc, "reason", None), timeouts)
+
+
 def collect_metrics(vms, url: str, token: Optional[str], window: str,
-                    fetch: Optional[Callable[[str, dict], dict]] = None) -> List[str]:
-    fetch = fetch or (lambda u, p: http_fetch(u, p, token))
+                    fetch: Optional[Callable[[str, dict], dict]] = None, timeout: float = 60) -> List[dict]:
+    """Fill vm.metrics; return structured errors (the token never appears in them)."""
+    fetch = fetch or (lambda u, p: http_fetch(u, p, token, timeout))
     index = {vm.key: vm for vm in vms}
     errors = []
     for key, query in QUERIES.items():
         try:
             doc = fetch(url, {"query": query % {"w": window}})
         except Exception as exc:  # network or HTTP error: report and continue
-            errors.append("prometheus %s: %s" % (key, exc))
+            code = "metrics_timeout" if _is_timeout(exc) else "metrics_failed"
+            errors.append(make_error(code, "prometheus %s: %s" % (key, exc)))
             continue
         for item in (doc.get("data") or {}).get("result") or []:
             m = item.get("metric") or {}
@@ -53,7 +62,7 @@ def _metric_rule(key, threshold_key, fmt):
         if key not in vm.metrics:
             return Result("na", "no metric")
         value = vm.metrics[key]
-        if math.isnan(value) or math.isinf(value):
+        if value is None or math.isnan(value) or math.isinf(value):
             return Result("na", "no metric")
         threshold = cfg.get(threshold_key)
         if threshold is not None and value > threshold:

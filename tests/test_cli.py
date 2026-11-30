@@ -26,14 +26,15 @@ def test_usage_error_without_source(tmp_path):
 
 
 def test_live_audit_reports_missing_kubectl_cleanly(tmp_path, monkeypatch, capsys):
-    from harvester_reports.sources.live import KUBECTL_NOT_FOUND, KubectlError
+    from harvester_reports.errors import SourceError
+    from harvester_reports.sources.live import KUBECTL_NOT_FOUND
 
     def fake_runner(args):
-        raise KubectlError(KUBECTL_NOT_FOUND)
+        raise SourceError(KUBECTL_NOT_FOUND, code="kubectl_missing")
 
     monkeypatch.setattr("harvester_reports.sources.live.make_runner", lambda *a, **k: fake_runner)
     rc = main(["audit", "--kubeconfig", "x", "--cluster-name", "demo", "--out", str(tmp_path)])
     assert rc == 1
     captured = capsys.readouterr()
-    assert captured.err.strip() == KUBECTL_NOT_FOUND
+    assert captured.err.strip() == "error: " + KUBECTL_NOT_FOUND
     assert "Traceback" not in captured.err

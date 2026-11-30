@@ -1,5 +1,10 @@
 import os
+import shutil
 import zipfile
+
+import pytest
+
+from harvester_reports.errors import SourceError
 
 from harvester_reports.sources.bundle import load_bundle
 
@@ -28,10 +33,28 @@ def test_load_bundle_zip(tmp_path):
     assert len(snap.objects["VirtualMachine"]) == 3
 
 
-def test_load_bundle_without_yamls_records_error(tmp_path):
-    snap = load_bundle(str(tmp_path))
-    assert snap.objects == {}
-    assert any("yamls" in e for e in snap.errors)
+def test_load_bundle_without_yamls_raises_source_error(tmp_path):
+    with pytest.raises(SourceError, match="yamls") as info:
+        load_bundle(str(tmp_path))
+    assert info.value.code == "bundle_no_yamls"
+
+
+def test_load_bundle_missing_path_raises_source_error(tmp_path):
+    with pytest.raises(SourceError, match="not found"):
+        load_bundle(str(tmp_path / "nope"))
+
+
+def test_unreadable_bundle_file_is_a_structured_error_without_its_content(tmp_path):
+    root = tmp_path / "b"
+    shutil.copytree(FIXTURE, str(root))
+    bad = root / "yamls" / "cluster" / "v1" / "nodes.yaml"
+    bad.write_text("items:\n  - secretvalue: [unclosed\n", encoding="utf-8")
+    snap = load_bundle(str(root))
+    errs = [e for e in snap.errors if e["code"] == "bundle_file_unreadable"]
+    assert len(errs) == 1
+    assert errs[0]["target"] == "cluster/v1/nodes.yaml"
+    assert "secretvalue" not in errs[0]["message"] and "unclosed" not in errs[0]["message"]
+    assert len(snap.objects["VirtualMachine"]) == 3
 
 
 def test_load_bundle_zip_never_extracts_secrets(tmp_path, monkeypatch):

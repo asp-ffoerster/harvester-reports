@@ -137,7 +137,10 @@ def test_malformed_vm_does_not_abort_the_whole_build():
     snap.add("VirtualMachine", [good, broken])
     vms, cluster = build_model(snap, DEFAULTS)
     assert [v.name for v in vms] == ["ok"]
-    assert any("ns/broken" in e for e in cluster.errors)
+    errs = [e for e in cluster.errors if e["code"] == "vm_parse_failed"]
+    assert len(errs) == 1
+    assert errs[0]["kind"] == "VirtualMachine" and errs[0]["target"] == "ns/broken"
+    assert "ns/broken" in errs[0]["message"]
 
 
 def test_config_override(tmp_path):

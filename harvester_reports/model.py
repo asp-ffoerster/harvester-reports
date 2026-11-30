@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
+from harvester_reports.errors import make_error
 from harvester_reports.snapshot import Snapshot
 
 UNITS = {
@@ -82,7 +83,7 @@ class ClusterFacts:
     migration_bandwidth: Optional[str] = None
     overcommit: Dict[str, int] = field(default_factory=dict)
     version: Optional[str] = None
-    errors: List[str] = field(default_factory=list)
+    errors: List[dict] = field(default_factory=list)  # structured errors, see errors.py
     vmi_read: bool = True
 
 
@@ -191,7 +192,8 @@ def build_model(snap: Snapshot, config: dict):
         try:
             vms.append(_vm_record(vm, vmis.get((ns, name)), config))
         except Exception as exc:  # malformed object: skip it, do not abort the whole report
-            snap.errors.append("VM %s/%s: %s" % (ns, name, exc))
+            snap.errors.append(make_error("vm_parse_failed", "VM %s/%s: %s" % (ns, name, exc),
+                                          kind="VirtualMachine", target="%s/%s" % (ns, name)))
     for r in vms:
         g = snap.guest.get(r.key) or {}
         os_ = (g.get("osinfo") or {}).get("os") or {}

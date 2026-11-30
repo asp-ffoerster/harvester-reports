@@ -70,7 +70,7 @@ def write_html(out_dir, meta, vms, cluster, findings, counts, rules) -> None:
                  % (len(vms), sev_total["critical"], sev_total["warning"], sev_total["info"]))
     if cluster.errors:
         parts.append("<details open><summary>Data not collected (%d)</summary><ul>%s</ul></details>"
-                     % (len(cluster.errors), "".join("<li>%s</li>" % e(x) for x in cluster.errors)))
+                     % (len(cluster.errors), "".join("<li>%s</li>" % e(x["message"]) for x in cluster.errors)))
     def rule_bucket(rule):
         c = counts.get(rule.id, {"pass": 0, "finding": 0, "na": 0})
         if c["finding"]:

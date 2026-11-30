@@ -12,7 +12,8 @@ from harvester_reports.report.html import write_html
 from harvester_reports.report.tabular import write_csv, write_json
 from harvester_reports.rules.base import all_rules, run_rules
 from harvester_reports.sources.bundle import load_bundle
-from harvester_reports.sources.live import KUBECTL_NOT_FOUND, load_live
+from harvester_reports.errors import HarvesterReportsError
+from harvester_reports.sources.live import load_live
 
 
 def parser() -> argparse.ArgumentParser:
@@ -37,14 +38,19 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
+    try:
+        return _audit(args)
+    except HarvesterReportsError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+
+
+def _audit(args) -> int:
     config = load_config(args.config)
     if args.bundle:
         snap = load_bundle(args.bundle)
     else:
         snap = load_live(args.kubeconfig, args.context, guest=not args.no_guest)
-        if not snap.objects.get("VirtualMachine") and snap.errors and all(KUBECTL_NOT_FOUND in e for e in snap.errors):
-            print(KUBECTL_NOT_FOUND, file=sys.stderr)
-            return 1
     vms, cluster = build_model(snap, config)
     if args.drivers_csv:
         apply_drivers(vms, load_driver_csv(args.drivers_csv))
@@ -62,7 +68,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     write_html(args.out, meta, vms, cluster, findings, counts, all_rules())
     print("%d VMs, %d findings, report in %s/report.html" % (len(vms), len(findings), args.out))
     for err in cluster.errors:
-        print("warning: " + err, file=sys.stderr)
+        print("warning: " + err["message"], file=sys.stderr)
     return 0 if vms else 1
 
 

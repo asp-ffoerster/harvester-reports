@@ -13,7 +13,7 @@ class Snapshot:
     source: str
     objects: Dict[str, List[dict]] = field(default_factory=dict)
     guest: Dict[Tuple[str, str], dict] = field(default_factory=dict)
-    errors: List[str] = field(default_factory=list)
+    errors: List[dict] = field(default_factory=list)  # structured errors, see errors.py
 
     def add(self, kind: str, items: List[dict]) -> None:
         self.objects.setdefault(kind, []).extend(items)

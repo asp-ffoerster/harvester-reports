@@ -4,6 +4,7 @@ import tempfile
 import zipfile
 
 from harvester_reports.config import YAML_REQUIRED
+from harvester_reports.errors import SourceError, make_error
 from harvester_reports.snapshot import Snapshot
 
 # file name in a bundle -> (kind, api group directory or None for any)
@@ -32,6 +33,16 @@ def _group_of(path: str, yamls: str) -> str:
     return parts[2]
 
 
+def _reason(exc: Exception) -> str:
+    """Describe a read error without quoting the file content (YAML errors embed a snippet)."""
+    if isinstance(exc, OSError):
+        return exc.strerror or type(exc).__name__
+    mark = getattr(exc, "problem_mark", None)
+    if mark is not None:
+        return "invalid YAML at line %d" % (mark.line + 1)
+    return "invalid YAML"
+
+
 def _load_dir(root: str) -> Snapshot:
     try:
         import yaml
@@ -40,8 +51,7 @@ def _load_dir(root: str) -> Snapshot:
     snap = Snapshot(source="bundle")
     yamls = _find_yamls(root)
     if yamls is None:
-        snap.errors.append("no yamls/ directory found in the bundle")
-        return snap
+        raise SourceError("no yamls/ directory found in the bundle", code="bundle_no_yamls")
     for dirpath, _, files in os.walk(yamls):
         for name in files:
             if name not in FILES:
@@ -54,13 +64,17 @@ def _load_dir(root: str) -> Snapshot:
                 with open(path, encoding="utf-8") as fh:
                     doc = yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
             except (OSError, yaml.YAMLError) as exc:
-                snap.errors.append("cannot read %s: %s" % (os.path.relpath(path, yamls), exc))
+                rel = os.path.relpath(path, yamls).replace(os.sep, "/")
+                snap.errors.append(make_error("bundle_file_unreadable", "cannot read %s: %s" % (rel, _reason(exc)),
+                                              kind=kind, target=rel))
                 continue
             snap.add(kind, doc.get("items") or [])
     return snap
 
 
 def load_bundle(path: str) -> Snapshot:
+    if not os.path.exists(path):
+        raise SourceError("bundle not found: %s" % path, code="bundle_no_yamls")
     if zipfile.is_zipfile(path):
         with tempfile.TemporaryDirectory() as tmp:
             with zipfile.ZipFile(path) as zf:

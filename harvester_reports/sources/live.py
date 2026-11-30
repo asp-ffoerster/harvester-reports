@@ -1,8 +1,11 @@
 """Read a live cluster through kubectl, read-only."""
 import json
+import os
 import subprocess
+import tempfile
 from typing import Callable, List, Optional
 
+from harvester_reports.errors import ConfigError, SourceError, make_error
 from harvester_reports.snapshot import Snapshot
 
 # kind -> kubectl resource name
@@ -15,31 +18,46 @@ RESOURCES = {
     "Setting": "settings.harvesterhci.io",
 }
 GUEST_PATH = "/apis/subresources.kubevirt.io/v1/namespaces/%s/virtualmachineinstances/%s/%s"
+KUBECTL_NOT_FOUND = "kubectl not found in PATH: install kubectl or use --bundle"
+REDACTED = "[line redacted]"
+_SENSITIVE = ("token", "authorization")
 
 
 class KubectlError(Exception):
-    pass
+    """One kubectl call failed; recorded as a partial error, the audit goes on."""
+
+    def __init__(self, message: str, code: str = "read_failed"):
+        super().__init__(message)
+        self.code = code
 
 
-KUBECTL_NOT_FOUND = "kubectl not found in PATH: install kubectl or use --bundle"
+def redact(text: str) -> str:
+    """Drop every stderr line that may carry a credential."""
+    return "\n".join(REDACTED if any(s in line.lower() for s in _SENSITIVE) else line
+                     for line in text.splitlines())
 
 
-def make_runner(kubeconfig: Optional[str], context: Optional[str]) -> Callable[[List[str]], str]:
-    base = ["kubectl"]
-    if kubeconfig:
-        base += ["--kubeconfig", kubeconfig]
+def make_runner(kubeconfig: str, context: Optional[str], cache_dir: str,
+                timeout: float = 60) -> Callable[[List[str]], str]:
+    """kubectl with an explicit kubeconfig, a private cache and a minimal environment
+    (no KUBECONFIG, no ~/.kube: HOME points at the private cache directory)."""
+    base = ["kubectl", "--kubeconfig", kubeconfig]
     if context:
         base += ["--context", context]
+    base += ["--cache-dir", cache_dir]
+    env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": cache_dir}
 
     def run(args: List[str]) -> str:
         if args[0] != "get":
             raise KubectlError("refusing non read-only verb: %s" % args[0])
         try:
-            proc = subprocess.run(base + args, capture_output=True, text=True, timeout=300)
+            proc = subprocess.run(base + args, capture_output=True, text=True, timeout=timeout, env=env)
         except FileNotFoundError:
-            raise KubectlError(KUBECTL_NOT_FOUND)
+            raise SourceError(KUBECTL_NOT_FOUND, code="kubectl_missing")
+        except subprocess.TimeoutExpired:
+            raise KubectlError("kubectl timed out after %ss" % timeout, code="read_timeout")
         if proc.returncode != 0:
-            raise KubectlError(proc.stderr.strip() or "kubectl exit %d" % proc.returncode)
+            raise KubectlError(redact(proc.stderr.strip()) or "kubectl exit %d" % proc.returncode)
         return proc.stdout
 
     return run
@@ -52,16 +70,24 @@ def _agent_connected(vmi: dict) -> bool:
     return False
 
 
-def load_live(kubeconfig: Optional[str] = None, context: Optional[str] = None,
-              guest: bool = True, runner: Optional[Callable[[List[str]], str]] = None) -> Snapshot:
-    runner = runner or make_runner(kubeconfig, context)
+def _get_json(runner, args):
+    try:
+        return json.loads(runner(args))
+    except ValueError:
+        raise KubectlError("kubectl returned invalid JSON")
+
+
+def _read(runner: Callable[[List[str]], str], guest: bool) -> Snapshot:
     snap = Snapshot(source="live")
     for kind, resource in RESOURCES.items():
         try:
-            doc = json.loads(runner(["get", resource, "-A", "-o", "json"]))
+            doc = _get_json(runner, ["get", resource, "-A", "-o", "json"])
             snap.add(kind, doc.get("items") or [])
-        except (KubectlError, ValueError) as exc:
-            snap.errors.append("%s: %s" % (kind, exc))
+        except KubectlError as exc:
+            snap.errors.append(make_error(exc.code, "%s: %s" % (kind, exc), kind=kind))
+    if not snap.objects:
+        first = snap.errors[0]
+        raise SourceError(first["message"], code=first["code"])
     if not guest:
         return snap
     for vmi in snap.objects.get("VirtualMachineInstance", []):
@@ -71,8 +97,20 @@ def load_live(kubeconfig: Optional[str] = None, context: Optional[str] = None,
         entry = {}
         for sub, key in (("guestosinfo", "osinfo"),):
             try:
-                entry[key] = json.loads(runner(["get", "--raw", GUEST_PATH % (ns, name, sub)]))
-            except (KubectlError, ValueError) as exc:
-                snap.errors.append("guest %s/%s %s: %s" % (ns, name, sub, exc))
+                entry[key] = _get_json(runner, ["get", "--raw", GUEST_PATH % (ns, name, sub)])
+            except KubectlError as exc:
+                code = "read_timeout" if exc.code == "read_timeout" else "guest_info_failed"
+                snap.errors.append(make_error(code, "guest %s/%s %s: %s" % (ns, name, sub, exc),
+                                              kind="VirtualMachineInstance", target="%s/%s" % (ns, name)))
         snap.guest[(ns, name)] = entry
     return snap
+
+
+def load_live(kubeconfig: Optional[str] = None, context: Optional[str] = None, guest: bool = True,
+              runner: Optional[Callable[[List[str]], str]] = None, timeout: float = 60) -> Snapshot:
+    if runner is not None:
+        return _read(runner, guest)
+    if not kubeconfig:
+        raise ConfigError("a kubeconfig path is required for a live audit")
+    with tempfile.TemporaryDirectory(prefix="harvester-reports-") as cache_dir:
+        return _read(make_runner(kubeconfig, context, cache_dir, timeout), guest)

@@ -34,3 +34,45 @@ def test_nan_or_inf_metric_is_not_evaluable():
     inf_vm = VMRecord(namespace="ns", name="vm2", running=True, metrics={"cpu_throttle_ratio": float("inf")})
     assert METRICS_BY_ID["MET-CPU-THROTTLE"].check(nan_vm, DEFAULTS).status == "na"
     assert METRICS_BY_ID["MET-CPU-THROTTLE"].check(inf_vm, DEFAULTS).status == "na"
+
+
+def test_failed_query_is_a_structured_error():
+    def fetch(url, params):
+        raise OSError("connection refused")
+    errors = collect_metrics([VMRecord(namespace="ns", name="vm1")], "http://prom", None, "24h", fetch=fetch)
+    assert len(errors) == 3
+    assert {e["code"] for e in errors} == {"metrics_failed"}
+    assert "connection refused" in errors[0]["message"]
+
+
+def test_timed_out_query_is_a_metrics_timeout_error():
+    import socket
+    import urllib.error
+
+    calls = []
+
+    def fetch(url, params):
+        calls.append(1)
+        if len(calls) == 1:
+            raise socket.timeout("timed out")
+        raise urllib.error.URLError(socket.timeout("timed out"))
+    errors = collect_metrics([], "http://prom", None, "24h", fetch=fetch)
+    assert [e["code"] for e in errors] == ["metrics_timeout"] * 3
+
+
+def test_timeout_is_passed_to_the_http_call(monkeypatch):
+    import harvester_reports.metrics as metrics
+
+    seen = []
+
+    def fake_http_fetch(url, params, token=None, timeout=60):
+        seen.append(timeout)
+        return {"data": {"result": []}}
+    monkeypatch.setattr(metrics, "http_fetch", fake_http_fetch)
+    assert collect_metrics([], "http://prom", "t", "24h", timeout=7) == []
+    assert seen == [7, 7, 7]
+
+
+def test_missing_metric_value_is_not_evaluable():
+    vm = VMRecord(namespace="ns", name="vm1", running=True, metrics={"cpu_throttle_ratio": None})
+    assert METRICS_BY_ID["MET-CPU-THROTTLE"].check(vm, DEFAULTS).status == "na"
