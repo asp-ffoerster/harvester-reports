@@ -65,6 +65,17 @@ def test_merge_end_to_end(tmp_path, capsys):
     assert "2 clusters" in (out / "report.html").read_text(encoding="utf-8")
 
 
+def test_merge_with_a_real_0_1_0_report_on_disk(tmp_path):
+    legacy = os.path.join(os.path.dirname(__file__), "fixtures", "report-0.1.0.json")
+    current = tmp_path / "current"
+    assert main(["audit", "--bundle", FIXTURE, "--cluster-name", "current", "--out", str(current)]) == 0
+    out = tmp_path / "m"
+    rc = main(["merge", legacy, str(current / "report.json"), "--out", str(out)])
+    assert rc == 0
+    doc = json.load(open(out / "report.json"))
+    assert [c["name"] for c in doc["clusters"]] == ["legacy", "current"]
+
+
 def test_merge_duplicate_names_prints_error(tmp_path, capsys):
     a = tmp_path / "a"
     assert main(["audit", "--bundle", FIXTURE, "--cluster-name", "demo", "--out", str(a)]) == 0

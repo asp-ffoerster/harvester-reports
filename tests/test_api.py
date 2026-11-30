@@ -192,6 +192,25 @@ def test_from_dict_reads_a_0_1_0_report():
     json.dumps(old.to_dict(), allow_nan=False)
 
 
+def test_from_dict_reads_a_real_0_1_0_report_fixture():
+    """This fixture was built by actually running the v0.1.0 tag on the shared bundle fixture
+    (git worktree add v0.1.0, harvester_reports.cli audit --bundle tests/fixtures/bundle), not
+    hand-written, so it exercises the real 0.1.0 report.json layout byte for byte."""
+    path = os.path.join(os.path.dirname(__file__), "fixtures", "report-0.1.0.json")
+    with open(path, encoding="utf-8") as fh:
+        legacy = json.load(fh)
+    old = AuditResult.from_dict(legacy)
+    assert old.tool_version == "0.1.0"
+    (c,) = old.clusters
+    assert c.name == "legacy" and c.source == "bundle"
+    assert {v.name for v in c.vms} == {"win-dc01", "win-legacy", "linux-app"}
+    assert c.harvester_version == "v1.8.2"
+    assert [r["id"] for r in old.rules] == [r.id for r in all_rules()]
+    json.dumps(old.to_dict(), allow_nan=False)
+    merged = merge([old, audit(bundle=FIXTURE, cluster_name="current")])
+    assert [c.name for c in merged.clusters] == ["legacy", "current"]
+
+
 def test_merge_two_results():
     a = audit(bundle=FIXTURE, cluster_name="a")
     b = audit(bundle=FIXTURE, cluster_name="b")
