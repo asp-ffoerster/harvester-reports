@@ -4,7 +4,7 @@ import tempfile
 import zipfile
 
 from harvester_reports.config import YAML_REQUIRED
-from harvester_reports.errors import SourceError, make_error
+from harvester_reports.errors import SourceError, make_error, read_error_reason
 from harvester_reports.snapshot import Snapshot
 
 # file name in a bundle -> (kind, api group directory or None for any)
@@ -33,16 +33,6 @@ def _group_of(path: str, yamls: str) -> str:
     return parts[2]
 
 
-def _reason(exc: Exception) -> str:
-    """Describe a read error without quoting the file content (YAML errors embed a snippet)."""
-    if isinstance(exc, OSError):
-        return exc.strerror or type(exc).__name__
-    mark = getattr(exc, "problem_mark", None)
-    if mark is not None:
-        return "invalid YAML at line %d" % (mark.line + 1)
-    return "invalid YAML"
-
-
 def _load_dir(root: str) -> Snapshot:
     try:
         import yaml
@@ -65,7 +55,7 @@ def _load_dir(root: str) -> Snapshot:
                     doc = yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
             except (OSError, yaml.YAMLError) as exc:
                 rel = os.path.relpath(path, yamls).replace(os.sep, "/")
-                snap.errors.append(make_error("bundle_file_unreadable", "cannot read %s: %s" % (rel, _reason(exc)),
+                snap.errors.append(make_error("bundle_file_unreadable", "cannot read %s: %s" % (rel, read_error_reason(exc)),
                                               kind=kind, target=rel))
                 continue
             snap.add(kind, doc.get("items") or [])

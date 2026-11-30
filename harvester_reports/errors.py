@@ -41,3 +41,15 @@ def make_error(code: str, message: str, kind: Optional[str] = None, target: Opti
     if target:
         err["target"] = target
     return err
+
+
+def read_error_reason(exc: Exception) -> str:
+    """Describe a file read error without quoting the file content (YAML errors embed a snippet)."""
+    if isinstance(exc, OSError):
+        return exc.strerror or type(exc).__name__
+    if isinstance(exc, UnicodeDecodeError):
+        return "not valid UTF-8"
+    mark = getattr(exc, "problem_mark", None)
+    if mark is not None:
+        return "invalid YAML at line %d" % (mark.line + 1)
+    return "invalid content (%s)" % type(exc).__name__

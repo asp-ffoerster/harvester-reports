@@ -1,7 +1,10 @@
-"""Default thresholds, overridable by a YAML file."""
+"""Default thresholds, overridable by a YAML file or a dict."""
 import copy
+import re
 import sys
 from typing import Optional
+
+from harvester_reports.errors import ConfigError, read_error_reason
 
 YAML_REQUIRED = "PyYAML is required for --bundle and --config (pip install PyYAML, or the python3-PyYAML package)"
 
@@ -22,21 +25,51 @@ DEFAULTS = {
 }
 
 
-def load_config(path: Optional[str]) -> dict:
+def _check_value(key, value, origin):
+    default = DEFAULTS[key]
+    if isinstance(default, (int, float)):
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+    else:
+        ok = isinstance(value, type(default))
+    if not ok:
+        raise ConfigError("%s: %s must be a %s, got %s"
+                          % (origin, key, "number" if isinstance(default, (int, float)) else type(default).__name__,
+                             type(value).__name__))
+    if key == "dc_name_patterns":
+        for pattern in value:
+            try:
+                re.compile(pattern)
+            except (re.error, TypeError):
+                raise ConfigError("%s: dc_name_patterns has an invalid regular expression" % origin)
+
+
+def merge_config(data, origin: str = "config") -> dict:
+    """Validate a mapping of overrides and merge it over DEFAULTS."""
     cfg = copy.deepcopy(DEFAULTS)
-    if path:
-        try:
-            import yaml
-        except ImportError:
-            raise ImportError(YAML_REQUIRED)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ConfigError("%s: expected a mapping of thresholds, got %s" % (origin, type(data).__name__))
+    unknown = sorted(str(k) for k in set(data) - set(DEFAULTS))
+    if unknown:
+        print("warning: %s: unknown config key(s): %s" % (origin, ", ".join(unknown)), file=sys.stderr)
+    for key, value in data.items():
+        if key in DEFAULTS:
+            _check_value(key, value, origin)
+    cfg.update(copy.deepcopy(data))
+    return cfg
+
+
+def load_config(path: Optional[str]) -> dict:
+    if not path:
+        return copy.deepcopy(DEFAULTS)
+    try:
+        import yaml
+    except ImportError:
+        raise ImportError(YAML_REQUIRED)
+    try:
         with open(path, encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
-        if data is None:
-            data = {}
-        if not isinstance(data, dict):
-            raise ValueError("%s: expected a YAML mapping of thresholds, got %s" % (path, type(data).__name__))
-        unknown = sorted(set(data) - set(DEFAULTS))
-        if unknown:
-            print("warning: %s: unknown config key(s): %s" % (path, ", ".join(unknown)), file=sys.stderr)
-        cfg.update(data)
-    return cfg
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise ConfigError("cannot read config %s: %s" % (path, read_error_reason(exc)))
+    return merge_config(data, path)

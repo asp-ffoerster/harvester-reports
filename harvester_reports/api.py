@@ -1,0 +1,245 @@
+"""Library API: audit one cluster, serialise, merge several results.
+
+This module is the stable surface (semver from 0.2.0): audit, merge, AuditResult, ClusterAudit,
+and the renderers re-exported from harvester_reports.report.
+"""
+import copy
+import dataclasses
+import datetime
+import math
+import os
+import typing
+from dataclasses import dataclass, field
+from typing import Callable, Iterable, List, Optional
+
+from harvester_reports import __version__
+from harvester_reports.errors import ConfigError, SourceError, make_error, read_error_reason
+
+SCHEMA_VERSION = 1
+Progress = Optional[Callable[[str, str], None]]
+
+
+@dataclass
+class ClusterAudit:
+    name: str
+    source: str  # "live" | "bundle"
+    harvester_version: Optional[str]
+    vms: list = field(default_factory=list)       # List[VMRecord]
+    cluster: object = None                         # ClusterFacts
+    findings: list = field(default_factory=list)  # List[Finding]
+    counts: dict = field(default_factory=dict)    # rule id -> {"pass", "finding", "na"}
+    errors: List[dict] = field(default_factory=list)  # structured errors, see errors.py
+
+
+@dataclass
+class AuditResult:
+    tool_version: str
+    generated_at: str  # ISO UTC "YYYY-MM-DDTHH:MM:SSZ"
+    rules: List[dict] = field(default_factory=list)
+    clusters: List[ClusterAudit] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return _json_safe({
+            "schema_version": SCHEMA_VERSION,
+            "tool_version": self.tool_version,
+            "generated_at": self.generated_at,
+            "rules": self.rules,
+            "clusters": [{
+                "name": c.name, "source": c.source, "harvester_version": c.harvester_version,
+                "vms": [dataclasses.asdict(v) for v in c.vms],
+                "cluster": dataclasses.asdict(c.cluster),
+                "findings": [dataclasses.asdict(f) for f in c.findings],
+                "counts": c.counts, "errors": c.errors,
+            } for c in self.clusters],
+        })
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "AuditResult":
+        if not isinstance(d, dict):
+            raise ConfigError("not a harvester-reports report: expected a JSON object")
+        if "schema_version" not in d:
+            if "meta" in d and "vms" in d:
+                return _from_legacy(d)
+            raise ConfigError("not a harvester-reports report: no schema_version")
+        version = d["schema_version"]
+        if not isinstance(version, int) or isinstance(version, bool) or version != SCHEMA_VERSION:
+            raise ConfigError("unsupported report schema_version %r (this version reads %d)" % (version, SCHEMA_VERSION))
+        try:
+            return cls(tool_version=d.get("tool_version", ""), generated_at=d.get("generated_at", ""),
+                       rules=[dict(r) for r in d.get("rules") or []],
+                       clusters=[_cluster_from_dict(c) for c in d.get("clusters") or []])
+        except (TypeError, AttributeError, KeyError) as exc:
+            raise ConfigError("malformed report: %s" % type(exc).__name__)
+
+
+def _json_safe(obj):
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (set, frozenset)):
+        return sorted(_json_safe(v) for v in obj)
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    return obj
+
+
+def _build(cls, data: dict):
+    """Rebuild a dataclass, ignoring unknown keys and turning lists back into sets where typed so."""
+    kwargs = {}
+    for f in dataclasses.fields(cls):
+        if f.name not in data:
+            continue
+        value = data[f.name]
+        if typing.get_origin(f.type) is set and value is not None:
+            value = set(value)
+        kwargs[f.name] = value
+    return cls(**kwargs)
+
+
+def _normalise_error(err) -> dict:
+    if isinstance(err, dict) and "code" in err and "message" in err:
+        return dict(err)
+    text = str(err.get("message", err) if isinstance(err, dict) else err)
+    if text.startswith("VM "):
+        code = "vm_parse_failed"
+    elif text.startswith("prometheus "):
+        code = "metrics_timeout" if "timed out" in text else "metrics_failed"
+    elif text.startswith("guest "):
+        code = "guest_info_failed"
+    elif text.startswith("no yamls"):
+        code = "bundle_no_yamls"
+    elif text.startswith("cannot read "):
+        code = "bundle_file_unreadable"
+    else:
+        code = "read_failed"
+    return make_error(code, text)
+
+
+def _facts_from_dict(data: dict):
+    from harvester_reports.model import ClusterFacts
+    facts = _build(ClusterFacts, data or {})
+    facts.errors = [_normalise_error(e) for e in facts.errors]
+    return facts
+
+
+def _cluster_parts(vms, facts, findings):
+    from harvester_reports.model import VMRecord
+    from harvester_reports.rules.base import Finding
+    return ([_build(VMRecord, v) for v in vms or []], _facts_from_dict(facts),
+            [_build(Finding, f) for f in findings or []])
+
+
+def _cluster_from_dict(c: dict) -> ClusterAudit:
+    vms, facts, findings = _cluster_parts(c.get("vms"), c.get("cluster"), c.get("findings"))
+    return ClusterAudit(name=c["name"], source=c.get("source", ""), harvester_version=c.get("harvester_version"),
+                        vms=vms, cluster=facts, findings=findings, counts=dict(c.get("counts") or {}),
+                        errors=[_normalise_error(e) for e in c.get("errors") or []])
+
+
+def _from_legacy(d: dict) -> AuditResult:
+    """Convert a 0.1.0 report.json (meta, cluster, vms, findings, counts) to a one-cluster result."""
+    try:
+        meta = d.get("meta") or {}
+        vms, facts, findings = _cluster_parts(d.get("vms"), d.get("cluster"), d.get("findings"))
+        cluster = ClusterAudit(name=meta.get("cluster") or "cluster", source=meta.get("source", ""),
+                               harvester_version=facts.version, vms=vms, cluster=facts, findings=findings,
+                               counts=dict(d.get("counts") or {}), errors=list(facts.errors))
+    except (TypeError, AttributeError, KeyError) as exc:
+        raise ConfigError("malformed 0.1.0 report: %s" % type(exc).__name__)
+    return AuditResult(tool_version=meta.get("version", ""), generated_at=meta.get("generated", ""),
+                       rules=rules_catalog(), clusters=[cluster])
+
+
+def rules_catalog() -> List[dict]:
+    """The rules of the running version, as plain dicts (the report needs rationale and fix too)."""
+    from harvester_reports.rules.base import all_rules
+    return [{"id": r.id, "severity": r.severity, "title": r.title, "scope": r.scope, "restart": r.restart,
+             "references": list(r.references), "rationale": r.rationale, "fix": r.fix} for r in all_rules()]
+
+
+def _now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _resolve_config(config) -> dict:
+    from harvester_reports.config import load_config, merge_config
+    if config is None:
+        return merge_config({})
+    if isinstance(config, dict):
+        return merge_config(config)
+    if isinstance(config, (str, os.PathLike)):
+        try:
+            return load_config(os.fspath(config))
+        except ImportError as exc:
+            raise ConfigError(str(exc))
+    raise ConfigError("config must be None, a dict or a path, got %s" % type(config).__name__)
+
+
+def _load_drivers(path):
+    import csv
+    from harvester_reports.drivers import load_driver_csv
+    try:
+        return load_driver_csv(path)
+    except (OSError, UnicodeDecodeError, csv.Error) as exc:
+        raise ConfigError("cannot read drivers CSV %s: %s" % (path, read_error_reason(exc)))
+    except ValueError as exc:  # missing columns: the message names the columns, not the content
+        raise ConfigError(str(exc))
+
+
+def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
+          drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h",
+          progress: Progress = None, timeout: float = 60) -> AuditResult:
+    """Audit one cluster, live (kubeconfig path, read-only kubectl) or from a support bundle."""
+    from harvester_reports.drivers import apply_drivers
+    from harvester_reports.metrics import collect_metrics
+    from harvester_reports.model import build_model
+    from harvester_reports.rules.base import run_rules
+    from harvester_reports.sources.bundle import load_bundle
+    from harvester_reports.sources.live import load_live
+
+    if (kubeconfig is None) == (bundle is None):
+        raise ConfigError("give exactly one of kubeconfig or bundle")
+    notify = progress or (lambda step, message: None)
+    cfg = _resolve_config(config)
+    name = cluster_name or "cluster"
+
+    if bundle is not None:
+        notify("read", "reading support bundle")
+        try:
+            snap = load_bundle(os.fspath(bundle))
+        except ImportError as exc:
+            raise SourceError(str(exc))
+    else:
+        notify("read", "reading the cluster through kubectl")
+        snap = load_live(os.fspath(kubeconfig), context, guest=guest, timeout=timeout)
+
+    notify("model", "normalising %d VM objects" % len(snap.objects.get("VirtualMachine", [])))
+    vms, facts = build_model(snap, cfg)
+    if drivers_csv:
+        apply_drivers(vms, _load_drivers(drivers_csv))
+    if prometheus_url:
+        notify("metrics", "querying Prometheus")
+        facts.errors.extend(collect_metrics(vms, prometheus_url, prometheus_token, window, timeout=timeout))
+    notify("rules", "running the rules on %d VMs" % len(vms))
+    findings, counts = run_rules(vms, facts, cfg)
+    cluster = ClusterAudit(name=name, source=snap.source, harvester_version=facts.version, vms=vms,
+                           cluster=facts, findings=findings, counts=counts, errors=list(facts.errors))
+    result = AuditResult(tool_version=__version__, generated_at=_now(), rules=rules_catalog(), clusters=[cluster])
+    notify("done", "%d VMs, %d findings" % (len(vms), len(findings)))
+    return result
+
+
+def merge(results: Iterable[AuditResult]) -> AuditResult:
+    """One result with the clusters of all inputs; cluster names must be unique."""
+    clusters, stamps, seen = [], [], set()
+    for r in results:
+        stamps.append(r.generated_at)
+        for c in r.clusters:
+            if c.name in seen:
+                raise ConfigError("duplicate cluster name in merge: %s" % c.name)
+            seen.add(c.name)
+            clusters.append(copy.deepcopy(c))
+    if not stamps:
+        raise ConfigError("nothing to merge")
+    return AuditResult(tool_version=__version__, generated_at=max(stamps), rules=rules_catalog(), clusters=clusters)
