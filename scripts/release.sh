@@ -115,7 +115,11 @@ bash scripts/build-pyz.sh
 
 wheel=""
 if python3 -m pip --version >/dev/null 2>&1 && python3 -c "import setuptools" >/dev/null 2>&1; then
+    # a stale build/ or egg-info from a previous build could ship a module that was since
+    # removed from harvester_reports/, so start and end this step with a clean slate.
+    rm -rf build harvester_reports.egg-info
     $wheel_cmd
+    rm -rf build harvester_reports.egg-info
     wheel="$root/dist/harvester_reports-$version-py3-none-any.whl"
 else
     echo "warning: pip or setuptools missing, wheel not built; install them and run: $wheel_cmd" >&2

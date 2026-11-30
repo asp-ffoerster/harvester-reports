@@ -139,3 +139,16 @@ def test_wheel_contains_only_the_package(tmp_path):
     assert "harvester_reports" in top
     assert all(t == "harvester_reports" or t.endswith(".dist-info") for t in top), top
     assert "harvester_reports/api.py" in names and "harvester_reports/report/html.py" in names
+
+
+@pytest.mark.skipif(not _can_build_wheels(), reason="pip or setuptools missing")
+def test_release_removes_build_artifacts_after_the_wheel_build(tmp_path):
+    """pip wheel --no-build-isolation leaves build/ and *.egg-info in the source tree;
+    release.sh must clean them up so a later build cannot ship a stale module."""
+    clone_dir, next_version = _clone_with_pending_patch(tmp_path)
+    result = subprocess.run(["bash", "scripts/release.sh", next_version], cwd=str(clone_dir),
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (clone_dir / "build").exists()
+    assert not (clone_dir / "harvester_reports.egg-info").exists()
+    assert (clone_dir / "dist" / ("harvester_reports-%s-py3-none-any.whl" % next_version)).exists()
