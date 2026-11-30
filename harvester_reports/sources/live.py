@@ -20,7 +20,7 @@ RESOURCES = {
 GUEST_PATH = "/apis/subresources.kubevirt.io/v1/namespaces/%s/virtualmachineinstances/%s/%s"
 KUBECTL_NOT_FOUND = "kubectl not found in PATH: install kubectl or use --bundle"
 REDACTED = "[line redacted]"
-_SENSITIVE = ("token", "authorization")
+_SENSITIVE = ("token", "authorization", "password", "bearer", "secret")
 
 
 class KubectlError(Exception):

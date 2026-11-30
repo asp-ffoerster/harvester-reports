@@ -155,3 +155,22 @@ def test_stderr_lines_with_token_or_authorization_are_redacted(monkeypatch, tmp_
     assert "abc.def.ghi" not in msg and "xyz" not in msg
     assert "token" not in msg.lower() and "authorization" not in msg.lower()
     assert info.value.code == "read_failed"
+
+
+def test_stderr_lines_with_password_bearer_secret_are_redacted(monkeypatch, tmp_path):
+    stderr = ("error: You must be logged in\n"
+              "password=hunter2\n"
+              "Bearer xyz.abc\n"
+              "client secret: s3cr3t\n")
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=stderr)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    run = make_runner("kc", None, str(tmp_path))
+    with pytest.raises(KubectlError) as info:
+        run(["get", "nodes"])
+    msg = str(info.value)
+    assert "You must be logged in" in msg
+    assert "hunter2" not in msg and "xyz.abc" not in msg and "s3cr3t" not in msg
+    for word in ("password", "bearer", "secret"):
+        assert word not in msg.lower()
