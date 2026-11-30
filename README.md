@@ -40,7 +40,8 @@ Two ways to run it:
   It is built from this repository with the standard library `zipapp` module
   (`scripts/build-pyz.sh`); it carries no third-party dependency.
 - Clone the repository and `pip install .` to get the `harvester-reports` command (this installs
-  PyYAML as well, so `--bundle` and `--config` work out of the box).
+  PyYAML as well, so `--bundle` and `--config` work out of the box), or install the wheel
+  attached to a release (`pip install harvester_reports-X.Y.Z-py3-none-any.whl`).
 
 ## Live audit
 
@@ -94,6 +95,25 @@ vCPU delay, RX drops) are reported as "not evaluable" instead of pass or finding
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
 
+## Multi-cluster report
+
+Audit each cluster into its own directory, then combine the `report.json` files into one report:
+
+```bash
+harvester-reports audit --kubeconfig ./prod.yaml --cluster-name prod --out report-prod
+harvester-reports audit --bundle supportbundle_dr.zip --cluster-name dr --out report-dr
+harvester-reports merge report-prod/report.json report-dr/report.json --out report-all
+```
+
+`report-all/` gets the same four files. The HTML has global KPIs, one section per cluster (its
+KPIs and the data that could not be collected), then the findings by rule and the VM table with
+a cluster column; `vms.csv` and `findings.csv` start with a `cluster` column. Cluster names must
+be unique. `merge` also reads the `report.json` files written by 0.1.0.
+
+The HTML report is one self-contained file: no external script, stylesheet, font or image, and
+every section is readable with scripts disabled (the VM filter box is added by a small script
+when scripts run).
+
 ## Reading the report
 
 Each rule is evaluated against every VM (or once against the whole fleet) and lands in one of
@@ -126,16 +146,79 @@ needs a guest or VM restart.
 This table is generated from `all_rules()` in `harvester_reports/rules/base.py`; the HTML report
 shows the same rules with their full rationale and fix text.
 
+## Library API
+
+Other tools can run the audit in-process instead of calling the CLI. Install the wheel attached
+to a release (or `pip install .` from a clone); the only dependency is PyYAML, needed for bundles
+and YAML configuration files.
+
+```python
+from harvester_reports import audit, merge, render_html, render_csv, render_json
+
+# one cluster, live: an explicit kubeconfig path is required (KUBECONFIG and ~/.kube are ignored)
+prod = audit(kubeconfig="./prod.yaml", cluster_name="prod", timeout=60,
+             progress=lambda step, message: print(step, message))
+# one cluster from a support bundle, with threshold overrides given as a dict
+dr = audit(bundle="supportbundle_dr.zip", cluster_name="dr", config={"dc_min_vcpu": 2})
+
+both = merge([prod, dr])
+html = render_html(both)          # str
+csvs = render_csv(both)           # {"vms.csv": str, "findings.csv": str}
+text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
+```
+
+- `audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
+  drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h", progress=None,
+  timeout=60) -> AuditResult`: exactly one of `kubeconfig` or `bundle`. `config` is `None`
+  (defaults), a dict merged over the defaults, or the path of a YAML file. `progress(step,
+  message)` is called with the steps `read`, `model`, `metrics` (only with `prometheus_url`),
+  `rules` and `done`; an exception raised by it stops the audit. `timeout` (seconds) applies to
+  each kubectl call and to each Prometheus query.
+- `AuditResult`: `tool_version`, `generated_at` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), `rules` (dicts with
+  `id`, `severity`, `title`, `scope`, `restart`, `references`, plus `rationale` and `fix`),
+  `clusters`. `to_dict()` returns a JSON-safe dict with `"schema_version": 1` (a missing or
+  non-finite number is written as `null`); `AuditResult.from_dict(d)` rebuilds it exactly, also
+  accepts a 0.1.0 `report.json`, and refuses a newer major `schema_version` with `ConfigError`.
+- `ClusterAudit`: `name`, `source` (`live` or `bundle`), `harvester_version`, `vms`, `cluster`,
+  `findings`, `counts` (rule id to `pass`/`finding`/`na` counts), `errors`.
+- `merge(results) -> AuditResult`: concatenates the clusters, refuses duplicate cluster names
+  with `ConfigError`, keeps the newest `generated_at`.
+
+Exceptions all derive from `HarvesterReportsError` and carry an optional `code`:
+`SourceError` when the source cannot be read at all (`kubectl` missing, bundle missing or
+without `yamls/`, every resource failing in live mode) and `ConfigError` for invalid arguments,
+configuration or input files. Messages never contain kubeconfig content, tokens or file
+contents.
+
+Partial errors (the audit goes on, the affected rules become "not evaluable") are listed in
+`ClusterAudit.errors` as dicts `{"code", "message"}` with optional `kind` (resource kind) and
+`target` (`namespace/name`). The codes are stable:
+
+| Code | Meaning |
+|------|---------|
+| `kubectl_missing` | `kubectl` is not installed (raised as `SourceError`) |
+| `read_failed` | a resource list could not be read |
+| `read_timeout` | a kubectl call timed out |
+| `guest_info_failed` | the guest OS information of one VM could not be read |
+| `bundle_no_yamls` | the bundle path is missing or has no `yamls/` directory (raised as `SourceError`) |
+| `bundle_file_unreadable` | one bundle file could not be read or parsed |
+| `vm_parse_failed` | one VM object could not be normalised |
+| `metrics_failed` | a Prometheus query failed |
+| `metrics_timeout` | a Prometheus query timed out |
+
+Stability: the names and signatures above, the `to_dict` layout and the error codes follow
+semantic versioning from 0.2.0. Everything else in the package is internal.
+
 ## Versions and releases
 
 `harvester-reports` follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible
 CLI or output format changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for
 fixes. `harvester-reports --version` prints the running version, which also appears in every
-report's header and in `report.json` `meta.version`.
+report's header and in `report.json` `tool_version`.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each release. Each tagged release (`vX.Y.Z`)
-has its `dist/harvester-reports.pyz` attached as a GitHub release asset; `scripts/release.sh`
-builds it from a clean, tested checkout.
+has its `dist/harvester-reports.pyz` and its wheel attached as GitHub release assets;
+`scripts/release.sh` builds both from a clean, tested checkout.
 
 ## License
 

@@ -55,3 +55,5 @@ python3 harvester-reports.pyz audit --bundle supportbundle_xxx.zip --cluster-nam
 Open `report-prod/report.html` in a browser. Start with the critical findings at the top,
 then warnings; each one lists the affected VMs, why it matters and the fix. `vms.csv` and
 `findings.csv` are the same data in tabular form, `report.json` is for scripting.
+
+Audited several clusters? `python3 harvester-reports.pyz merge report-prod/report.json report-dr/report.json --out report-all` combines them into one report.

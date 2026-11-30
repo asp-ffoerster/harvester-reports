@@ -37,3 +37,25 @@ def test_readme_rule_table_matches_all_rules():
         rule = rules[rule_id]
         assert title == rule.title, "README title for %s does not match the rule" % rule_id
         assert severity == rule.severity, "README severity for %s does not match the rule" % rule_id
+
+
+def _readme():
+    with open(README, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def test_readme_documents_every_error_code():
+    from harvester_reports.errors import ERROR_CODES
+    text = _readme()
+    api = text[text.index("## Library API"):]
+    for code in ERROR_CODES:
+        assert "`%s`" % code in api, code
+
+
+def test_readme_documents_the_api_and_merge():
+    text = _readme()
+    for name in ("audit(", "merge(", "render_html(", "render_csv(", "render_json(", "AuditResult",
+                 "ClusterAudit", "SourceError", "ConfigError", "HarvesterReportsError", "schema_version"):
+        assert name in text, name
+    assert "## Multi-cluster report" in text and "harvester-reports merge" in text
+
