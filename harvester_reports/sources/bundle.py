@@ -53,7 +53,7 @@ def _load_dir(root: str) -> Snapshot:
             try:
                 with open(path, encoding="utf-8") as fh:
                     doc = yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
-            except (OSError, yaml.YAMLError) as exc:
+            except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
                 rel = os.path.relpath(path, yamls).replace(os.sep, "/")
                 snap.errors.append(make_error("bundle_file_unreadable", "cannot read %s: %s" % (rel, read_error_reason(exc)),
                                               kind=kind, target=rel))

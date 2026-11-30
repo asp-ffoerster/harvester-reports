@@ -57,6 +57,19 @@ def test_unreadable_bundle_file_is_a_structured_error_without_its_content(tmp_pa
     assert len(snap.objects["VirtualMachine"]) == 3
 
 
+def test_bundle_file_with_invalid_utf8_is_a_structured_error_not_a_crash(tmp_path):
+    root = tmp_path / "b"
+    shutil.copytree(FIXTURE, str(root))
+    bad = root / "yamls" / "cluster" / "v1" / "nodes.yaml"
+    bad.write_bytes(b"items:\n  - name: \xff\xfe not valid utf-8\n")
+    snap = load_bundle(str(root))
+    errs = [e for e in snap.errors if e["code"] == "bundle_file_unreadable"]
+    assert len(errs) == 1
+    assert errs[0]["target"] == "cluster/v1/nodes.yaml"
+    assert "not valid UTF-8" in errs[0]["message"]
+    assert len(snap.objects["VirtualMachine"]) == 3
+
+
 def test_load_bundle_zip_never_extracts_secrets(tmp_path, monkeypatch):
     archive = tmp_path / "bundle.zip"
     with zipfile.ZipFile(archive, "w") as zf:
