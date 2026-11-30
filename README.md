@@ -173,7 +173,13 @@ text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
   (defaults), a dict merged over the defaults, or the path of a YAML file. `progress(step,
   message)` is called with the steps `read`, `model`, `metrics` (only with `prometheus_url`),
   `rules` and `done`; an exception raised by it stops the audit. `timeout` (seconds) applies to
-  each kubectl call and to each Prometheus query.
+  each kubectl call and to each Prometheus query. In live mode, `kubectl` is always run with a
+  minimal environment (only `PATH` and a private temporary `HOME`) and an explicit
+  `--kubeconfig <path>`: a kubeconfig whose `exec` credential plugin needs other environment
+  variables (cloud provider CLIs, `GOOGLE_APPLICATION_CREDENTIALS`, custom auth plugins), or a
+  cluster reachable only through `HTTPS_PROXY`/`NO_PROXY`, is **not supported in 0.2.0** (the
+  `kubectl` call will fail with that kubeconfig; use a static token/certificate kubeconfig, or a
+  support bundle, instead).
 - `AuditResult`: `tool_version`, `generated_at` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), `rules` (dicts with
   `id`, `severity`, `title`, `scope`, `restart`, `references`, plus `rationale` and `fix`),
   `clusters`. `to_dict()` returns a JSON-safe dict with `"schema_version": 1` (a missing or
@@ -183,6 +189,11 @@ text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
   `findings`, `counts` (rule id to `pass`/`finding`/`na` counts), `errors`.
 - `merge(results) -> AuditResult`: concatenates the clusters, refuses duplicate cluster names
   with `ConfigError`, keeps the newest `generated_at`.
+- `render_html(result)`: one self-contained HTML page. For a single cluster it is a header, the
+  global KPIs, the findings by rule and the VM table. For several clusters (after a `merge`) it
+  adds one summary section per cluster (its own KPIs and what could not be collected) right after
+  the global KPIs, still followed by one global "findings by rule" block and one global VM table,
+  both with a leading `cluster` column instead of being repeated per cluster.
 
 Exceptions all derive from `HarvesterReportsError` and carry an optional `code`:
 `SourceError` when the source cannot be read at all (`kubectl` missing, bundle missing or
