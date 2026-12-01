@@ -9,6 +9,20 @@ NAD_ISSUE = "https://github.com/harvester/harvester/issues/10653"
 BW_ISSUE = "https://github.com/harvester/harvester/issues/10482"
 VMDP = "https://github.com/SUSE/vmdp/releases"
 AFFINITY = "https://kubevirt.io/user-guide/compute/node_assignment/"
+MS_CG = "https://learn.microsoft.com/en-us/windows/security/identity-protection/credential-guard/"
+MS_HVCI = "https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity"
+KV_HW = "https://kubevirt.io/user-guide/compute/virtual_hardware/"
+MS_VDC = "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/get-started/virtual-dc/virtualized-domain-controllers-hyper-v"
+MS_USN = "https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/detect-and-recover-from-usn-rollback"
+KV_RESTORE = "https://kubevirt.io/user-guide/storage/snapshot_restore_api/"
+HV_SETTINGS_GRACE = "https://docs.harvesterhci.io/v1.8/advanced/index#default-vm-termination-grace-period-seconds"
+KV_WIN_PREF = "https://github.com/kubevirt/common-instancetypes/tree/main/preferences/windows"
+HV_MIG_NET = "https://docs.harvesterhci.io/v1.8/advanced/vm-migration-network"
+KV_MIG = "https://kubevirt.io/user-guide/compute/live_migration/"
+
+VIRT_EXTENSIONS = ("vmx", "svm")
+HOST_MODELS = ("host-model", "host-passthrough")
+FIRST_VBS_DEFAULT_BUILD = 22000  # Windows 11 and Windows Server 2025 (26100); Server 2022 is 20348
 
 
 def _counts(p=0, f=0, n=0):
@@ -128,6 +142,92 @@ def _overcommit(vms, cluster, cfg):
     return findings, _counts(len(cluster.nodes) - len(findings), len(findings))
 
 
+
+def _per_vm(rule_id, severity, vms, check):
+    """Run a per-VM check that needs cluster facts; check returns (status, detail)."""
+    findings, c = [], _counts()
+    for vm in vms:
+        status, detail = check(vm)
+        c[status] += 1
+        if status == "finding":
+            findings.append(Finding(rule_id, severity, "%s/%s" % vm.key, detail))
+    return findings, c
+
+
+def _windows_out_of_scope(vm):
+    if vm.os_family == "unknown":
+        return ("na", "OS unknown")
+    return None if vm.os_family == "windows" else ("pass", "")
+
+
+def _vbs_default_windows(vm):
+    """True for Windows 11 / Server 2025 and later, False for older, None when the version is unknown.
+    The build number wins: the guest agent can report a Windows 11 guest as "Windows 10"."""
+    m = re.match(r"\d+", vm.os_kernel_release)
+    if m:
+        return int(m.group()) >= FIRST_VBS_DEFAULT_BUILD
+    if not vm.os_name and not vm.os_version_id:
+        return None
+    return bool(re.search(r"2025|Windows 11", vm.os_name)) or vm.os_version_id in ("2025", "11")
+
+
+def _vbs_nested(vms, cluster, cfg):
+    def check(vm):
+        out = _windows_out_of_scope(vm)
+        if out:
+            return out
+        modern = _vbs_default_windows(vm)
+        if modern is None:
+            return ("na", "Windows version unknown")
+        if not modern:
+            return ("pass", "")
+        model = vm.cpu_model
+        if not model:
+            if cluster.default_cpu_model is None:
+                return ("na", "CPU model unknown")
+            model = cluster.default_cpu_model or "host-model"
+        policies = {f.get("name"): f.get("policy") for f in vm.cpu_features if f.get("name") in VIRT_EXTENSIONS}
+        if any(p in ("disable", "forbid") for p in policies.values()):
+            return ("pass", "")
+        if model in HOST_MODELS or any(p in ("require", "force", "optional") for p in policies.values()):
+            return ("finding", "%s, CPU model %s exposes virtualization extensions" % (vm.os_name or "Windows", model))
+        return ("pass", "")
+    return _per_vm("WIN-VBS-NESTED", "warning", vms, check)
+
+
+def _dc_restore(vms, cluster, cfg):
+    findings = [Finding("DC-RESTORE-ROLLBACK", "info", "%s/%s" % vm.key,
+                        "domain controller" if vm.is_dc else "name matches a domain controller pattern, OS unknown")
+                for vm in vms if vm.dc_candidate]
+    return findings, _counts(f=len(findings), n=0 if findings else 1)
+
+
+def _shutdown_grace(vms, cluster, cfg):
+    def check(vm):
+        out = _windows_out_of_scope(vm)
+        if out:
+            return out
+        if vm.termination_grace_seconds is not None:
+            value, origin = vm.termination_grace_seconds, "VM spec"
+        elif cluster.default_grace_seconds is not None:
+            value, origin = cluster.default_grace_seconds, "default-vm-termination-grace-period-seconds"
+        else:
+            return ("na", "grace period unknown")
+        if value < cfg["windows_min_grace_seconds"]:
+            return ("finding", "%d s (%s)" % (value, origin))
+        return ("pass", "")
+    return _per_vm("WIN-SHUTDOWN-GRACE", "warning", vms, check)
+
+
+def _migration_network(vms, cluster, cfg):
+    if cluster.migration_network is None:
+        return [], _counts(n=1)
+    if not cluster.migration_network.strip():
+        return [Finding("MIGRATION-NETWORK", "info", "settings",
+                        "vm-migration-network is empty: migrations share the management network")], _counts(f=1)
+    return [], _counts(p=1)
+
+
 FLEET_RULES = [
     Rule("DC-ANTIAFFINITY", "Domain controller pair without anti-affinity", "warning", "domain controller pairs",
          "Both DCs of a domain can land on the same host and fail together.",
@@ -153,6 +253,34 @@ FLEET_RULES = [
          "High vCPU or memory overcommit on a host increases vCPU wait and the risk of memory pressure.",
          "Rebalance VMs or review the overcommit-config setting.",
          False, [], check_fleet=_overcommit),
+    Rule("WIN-VBS-NESTED", "Windows 11 / Server 2025 guest may run VBS nested", "warning",
+         "Windows 11 and Windows Server 2025 VMs",
+         "Credential Guard is on by default on domain-joined Windows Server 2025 (and Windows 11), which starts "
+         "virtualization-based security: when the vCPU exposes VMX/SVM, Windows runs under its own hypervisor "
+         "nested in KVM, and HVCI without MBEC support falls back to a slow mode.",
+         "In the guest, check Win32_DeviceGuard (VirtualizationBasedSecurityStatus 2 = running). If VBS is not "
+         "required, disable it by Group Policy, or hide the extension: "
+         "spec.template.spec.domain.cpu.features: [{name: vmx, policy: disable}] (svm on AMD hosts).",
+         True, [MS_CG, MS_HVCI, KV_HW], check_fleet=_vbs_nested),
+    Rule("DC-RESTORE-ROLLBACK", "Domain controller restored from a VM snapshot or backup rolls back AD", "info",
+         "domain controllers",
+         "KubeVirt exposes no VM-Generation ID, so a domain controller cannot detect that it was restored from a "
+         "VM snapshot or backup: it keeps its invocation ID and causes a USN rollback in the domain.",
+         "Back up domain controllers with AD-aware system state backups; restore a DC from a VM backup only "
+         "isolated, as a non-authoritative restore, or demote and repromote it. Watch for event 2095.",
+         False, [MS_VDC, MS_USN, KV_RESTORE], check_fleet=_dc_restore),
+    Rule("WIN-SHUTDOWN-GRACE", "Windows VM shutdown grace period below the threshold", "warning", "Windows VMs",
+         "When the grace period expires the VM is powered off; Windows installing updates at shutdown can take "
+         "longer than Harvester's default of 120 s. The upstream KubeVirt Windows preference uses 3600 s.",
+         "Set spec.template.spec.terminationGracePeriodSeconds: 3600 on Windows VMs; the Harvester setting "
+         "default-vm-termination-grace-period-seconds only applies when a VM is created or updated without one.",
+         True, [HV_SETTINGS_GRACE, KV_WIN_PREF], check_fleet=_shutdown_grace),
+    Rule("MIGRATION-NETWORK", "No dedicated VM migration network", "info", "cluster",
+         "Without vm-migration-network, live migrations run on the management network shared with the control "
+         "plane (and with storage traffic when no storage network is set): large migrations converge slower "
+         "and compete with cluster traffic.",
+         "Configure the vm-migration-network setting on a dedicated cluster network and VLAN.",
+         False, [HV_MIG_NET, KV_MIG], check_fleet=_migration_network),
 ]
 
 FLEET_BY_ID = {r.id: r for r in FLEET_RULES}

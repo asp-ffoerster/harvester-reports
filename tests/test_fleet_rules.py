@@ -117,3 +117,74 @@ def test_migration_bandwidth_positive_value_passes():
     findings, counts = run("MIGRATION-BANDWIDTH", [], ClusterFacts(migration_bandwidth="50Mi"))
     assert findings == []
     assert counts == {"pass": 1, "finding": 0, "na": 0}
+
+
+def statuses(rule_id, vms, cluster=None, cfg=None):
+    rule = FLEET_BY_ID[rule_id]
+    findings, counts = rule.check_fleet(vms, cluster or ClusterFacts(), cfg or DEFAULTS)
+    return [f.target for f in findings], counts
+
+
+W25 = dict(os_name="Windows Server 2025 Standard", os_version_id="2022", os_kernel_release="26100")
+W22 = dict(os_name="Windows Server 2022 Standard", os_version_id="2022", os_kernel_release="20348")
+KV_READ = ClusterFacts(default_cpu_model="")
+
+
+def test_vbs_nested_on_windows_2025_with_host_model():
+    targets, counts = statuses("WIN-VBS-NESTED", [vm("a", **W25), vm("b", **W22)], KV_READ)
+    assert targets == ["ns/a"] and counts == {"pass": 1, "finding": 1, "na": 0}
+
+
+def test_vbs_nested_detects_windows_11_from_the_build_even_with_a_windows_10_name():
+    w11 = vm("a", os_name="Windows 10 Pro", os_version_id="11", os_kernel_release="22631")
+    assert statuses("WIN-VBS-NESTED", [w11], KV_READ)[0] == ["ns/a"]
+    by_name = vm("b", os_name="Windows Server 2025 Datacenter")
+    assert statuses("WIN-VBS-NESTED", [by_name], KV_READ)[0] == ["ns/b"]
+
+
+def test_vbs_nested_hidden_vmx_or_named_model_passes():
+    hidden = vm("a", cpu_features=[{"name": "vmx", "policy": "disable"}], **W25)
+    named = vm("b", cpu_model="Skylake-Server", **W25)
+    named_vmx = vm("c", cpu_model="Skylake-Server", cpu_features=[{"name": "vmx", "policy": "require"}], **W25)
+    passthrough = vm("d", cpu_model="host-passthrough", **W25)
+    targets, counts = statuses("WIN-VBS-NESTED", [hidden, named, named_vmx, passthrough], KV_READ)
+    assert targets == ["ns/c", "ns/d"] and counts == {"pass": 2, "finding": 2, "na": 0}
+
+
+def test_vbs_nested_uses_the_cluster_default_cpu_model():
+    assert statuses("WIN-VBS-NESTED", [vm("a", **W25)], ClusterFacts(default_cpu_model="Skylake-Server"))[0] == []
+    # KubeVirt not read and no model on the VM: the model is unknown
+    assert statuses("WIN-VBS-NESTED", [vm("a", **W25)], ClusterFacts())[1] == {"pass": 0, "finding": 0, "na": 1}
+
+
+def test_vbs_nested_na_when_the_os_version_or_os_is_unknown():
+    _, counts = statuses("WIN-VBS-NESTED", [vm("a"), vm("b", os_family="unknown"), vm("c", os_family="linux")], KV_READ)
+    assert counts == {"pass": 1, "finding": 0, "na": 2}
+
+
+def test_dc_restore_rollback_lists_dc_candidates():
+    vms = [vm("corp-dc01", is_dc=True, dc_candidate=True), vm("dc02", os_family="unknown", dc_candidate=True), vm("app")]
+    targets, counts = statuses("DC-RESTORE-ROLLBACK", vms)
+    assert targets == ["ns/corp-dc01", "ns/dc02"] and counts == {"pass": 0, "finding": 2, "na": 0}
+    assert statuses("DC-RESTORE-ROLLBACK", [vm("app")])[1] == {"pass": 0, "finding": 0, "na": 1}
+
+
+def test_shutdown_grace_uses_the_vm_value_then_the_setting():
+    vms = [vm("a", termination_grace_seconds=120), vm("b", termination_grace_seconds=3600), vm("c"),
+           vm("d", os_family="linux", termination_grace_seconds=30)]
+    targets, counts = statuses("WIN-SHUTDOWN-GRACE", vms, ClusterFacts(default_grace_seconds=120))
+    assert targets == ["ns/a", "ns/c"] and counts == {"pass": 2, "finding": 2, "na": 0}
+    targets, counts = statuses("WIN-SHUTDOWN-GRACE", vms, ClusterFacts())
+    assert targets == ["ns/a"] and counts == {"pass": 2, "finding": 1, "na": 1}
+    cfg = dict(DEFAULTS, windows_min_grace_seconds=60)
+    assert statuses("WIN-SHUTDOWN-GRACE", vms, ClusterFacts(default_grace_seconds=120), cfg)[0] == []
+
+
+def test_shutdown_grace_unknown_os_is_na():
+    assert statuses("WIN-SHUTDOWN-GRACE", [vm("a", os_family="unknown", termination_grace_seconds=1)])[1]["na"] == 1
+
+
+def test_migration_network():
+    assert statuses("MIGRATION-NETWORK", [], ClusterFacts(migration_network=""))[1] == {"pass": 0, "finding": 1, "na": 0}
+    assert statuses("MIGRATION-NETWORK", [], ClusterFacts(migration_network='{"vlan":100}'))[1]["pass"] == 1
+    assert statuses("MIGRATION-NETWORK", [], ClusterFacts())[1] == {"pass": 0, "finding": 0, "na": 1}

@@ -6,3 +6,4 @@ vmdp_latest:
   SUSE Network Driver: 2.6.1.51
   SUSE Block Driver: 2.6.0.24
 large_vm_migration_memory_gib: 32
+windows_min_grace_seconds: 3600

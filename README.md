@@ -127,6 +127,7 @@ needs a guest or VM restart.
 | `AGENT-MISSING` | Guest agent not connected | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `CPU-LIMIT-EQ-VCPU` | CPU limit equal to the vCPU count | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
 | `DC-ANTIAFFINITY` | Domain controller pair without anti-affinity | warning | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
+| `DC-RESTORE-ROLLBACK` | Domain controller restored from a VM snapshot or backup rolls back AD | info | [link](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/get-started/virtual-dc/virtualized-domain-controllers-hyper-v) |
 | `DC-SIZING` | Undersized domain controller | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
 | `DISK-CACHE-POLICY` | Disk cache or error policy deviating from the safe defaults | warning | [link](https://kubevirt.io/user-guide/storage/disks_and_volumes/) |
 | `DRIVER-MIX` | Mixed guest driver versions | info | [link](https://github.com/SUSE/vmdp/releases) |
@@ -139,6 +140,7 @@ needs a guest or VM restart.
 | `MET-RX-DROPS` | Packets dropped towards the guest (measured) | info | |
 | `MET-VCPU-DELAY` | vCPU waiting for host CPU (measured) | warning | |
 | `MIGRATION-BANDWIDTH` | Migration bandwidth not set | info | [link](https://github.com/harvester/harvester/issues/10482) |
+| `MIGRATION-NETWORK` | No dedicated VM migration network | info | [link](https://docs.harvesterhci.io/v1.8/advanced/vm-migration-network) |
 | `MIGRATION-SINGLE-STREAM` | Large VM migrated over a single stream | info | [link](https://kubevirt.io/user-guide/compute/live_migration/) |
 | `NAD-CONTAINER-IF` | Bridge network without disableContainerInterface | warning | [link](https://github.com/harvester/harvester/issues/10653) |
 | `NET-SINGLE-QUEUE` | Single network queue on a multi-vCPU VM | info | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
@@ -146,7 +148,9 @@ needs a guest or VM restart.
 | `PANIC-DEVICE` | Hyper-V panic device on a Windows VM | warning | [link](https://www.qemu.org/docs/master/system/i386/hyperv.html) |
 | `WIN-HYPERV` | Windows without the recommended Hyper-V enlightenments | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
 | `WIN-RESERVED-MEMORY` | Windows VM above 8 GiB with less than 256 MiB reserved memory | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
+| `WIN-SHUTDOWN-GRACE` | Windows VM shutdown grace period below the threshold | warning | [link](https://docs.harvesterhci.io/v1.8/advanced/index#default-vm-termination-grace-period-seconds) |
 | `WIN-TIMERS` | Windows clock timers not as recommended | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
+| `WIN-VBS-NESTED` | Windows 11 / Server 2025 guest may run VBS nested | warning | [link](https://learn.microsoft.com/en-us/windows/security/identity-protection/credential-guard/) |
 
 This table is generated from `all_rules()` in `harvester_reports/rules/base.py`; the HTML report
 shows the same rules with their full rationale and fix text.
