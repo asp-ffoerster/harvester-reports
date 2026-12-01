@@ -6,6 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
+## [0.3.0] - unreleased
+
+### Added
+
+- `WIN-VBS-NESTED`: Windows 11 / Server 2025 guests whose CPU exposes VMX/SVM may run
+  virtualization-based security nested (version from the guest build number).
+- `DC-RESTORE-ROLLBACK`: advisory per domain controller, KubeVirt exposes no VM-Generation ID.
+- `WIN-SHUTDOWN-GRACE`: Windows VMs whose grace period (VM spec, else the Harvester
+  `default-vm-termination-grace-period-seconds` setting) is below `windows_min_grace_seconds`
+  (default 3600).
+- `MIGRATION-SINGLE-STREAM`: VMs with a CPU limit and at least `large_vm_migration_memory_gib`
+  (default 32) of memory migrate over a single stream.
+- `MIGRATION-NETWORK`: the `vm-migration-network` setting is empty.
+- `WIN-RESERVED-MEMORY`: Windows VMs above 8 GiB with less than 256 MiB reserved memory
+  (limits.memory minus guest memory, else the `harvesterhci.io/reservedMemory` annotation).
+- `PANIC-DEVICE`: Hyper-V panic device on a Windows VM.
+- `DISK-CACHE-POLICY`: disk `cache` writeback/unsafe or `errorPolicy` report/ignore/enospace.
+- `INVTSC-WINDOWS`: `invtsc` required or forced on a Windows VM.
+- New VM fields in `report.json` (guest OS version and build, CPU features, grace period,
+  reserved memory, panic devices, disk cache and error policy) and cluster facts (KubeVirt default
+  CPU model, grace period setting, migration network); reports written by 0.2.0 and 0.1.0 still
+  load, the new fields taking their defaults.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

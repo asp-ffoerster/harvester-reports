@@ -2,8 +2,9 @@
 
 `harvester-reports` is a read-only command-line tool that audits the virtual machines of a
 Harvester or SUSE Virtualization cluster against a set of documented hardware and tuning rules
-(emulated NIC or disk, missing Windows Hyper-V enlightenments, undersized domain controllers,
-outdated or mixed guest drivers, network and migration settings) and writes the result as a
+(emulated NIC or disk, missing Windows Hyper-V enlightenments and other Windows guest settings,
+domain controller sizing and restore risks, outdated or mixed guest drivers, disk policies,
+network and migration settings) and writes the result as a
 self-contained HTML report, plus JSON and CSV files for scripting.
 
 ![Report summary: cluster header, KPI counts and the first findings by rule](docs/images/report-summary.png)
@@ -91,7 +92,9 @@ vCPU delay, RX drops) are reported as "not evaluable" instead of pass or finding
   increase is computed over the given window, with a bearer token read from `FILE`. Read-only
   queries only.
 - `--config FILE`: overrides default thresholds (domain controller name patterns and minimum
-  sizing, large VM thresholds, latest known VMDP driver versions, metric warning thresholds); see
+  sizing, large VM thresholds, the memory above which single-stream migration is reported, the
+  minimum Windows shutdown grace period, latest known VMDP driver versions, metric warning
+  thresholds); see
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
 
@@ -154,6 +157,19 @@ needs a guest or VM restart.
 
 This table is generated from `all_rules()` in `harvester_reports/rules/base.py`; the HTML report
 shows the same rules with their full rationale and fix text.
+
+Where some rules get their data:
+
+- `WIN-VBS-NESTED` needs the Windows version reported by the guest agent (build 22000 or later
+  means Windows 11 or Server 2025; the build wins over the name, which the agent can report as
+  "Windows 10" on Windows 11). A VM without a CPU model uses the `cpuModel` of the `KubeVirt`
+  object, `host-model` when unset.
+- `WIN-SHUTDOWN-GRACE` reads `terminationGracePeriodSeconds` from the VM. Harvester's VM webhook
+  copies the `default-vm-termination-grace-period-seconds` setting (120 s by default) into a VM
+  created or updated without one, so the setting is only the fallback for a VM that has none.
+- `WIN-RESERVED-MEMORY` computes the reserved memory as `limits.memory` minus guest memory (the
+  webhook sets guest memory to the limit minus the `harvesterhci.io/reservedMemory` annotation,
+  100 MiB when absent); the annotation is used only when the guest memory is not in the spec.
 
 ## Library API
 
