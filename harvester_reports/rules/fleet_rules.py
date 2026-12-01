@@ -4,6 +4,7 @@ from collections import defaultdict
 from harvester_reports.drivers import version_tuple
 from harvester_reports.model import parse_quantity_gib
 from harvester_reports.rules.base import Finding, Rule
+from harvester_reports.rules.common import HV_MIG_NET, KV_HW, KV_MIG, SUSE_WIN, windows_scope as _windows_out_of_scope
 
 NAD_ISSUE = "https://github.com/harvester/harvester/issues/10653"
 BW_ISSUE = "https://github.com/harvester/harvester/issues/10482"
@@ -11,16 +12,12 @@ VMDP = "https://github.com/SUSE/vmdp/releases"
 AFFINITY = "https://kubevirt.io/user-guide/compute/node_assignment/"
 MS_CG = "https://learn.microsoft.com/en-us/windows/security/identity-protection/credential-guard/"
 MS_HVCI = "https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity"
-KV_HW = "https://kubevirt.io/user-guide/compute/virtual_hardware/"
 MS_VDC = "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/get-started/virtual-dc/virtualized-domain-controllers-hyper-v"
 MS_USN = "https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/detect-and-recover-from-usn-rollback"
 KV_RESTORE = "https://kubevirt.io/user-guide/storage/snapshot_restore_api/"
 HV_SETTINGS_GRACE = "https://docs.harvesterhci.io/v1.8/advanced/index#default-vm-termination-grace-period-seconds"
 HV_SETTINGS_OVERHEAD = "https://docs.harvesterhci.io/v1.8/advanced/index#additional-guest-memory-overhead-ratio"
-SUSE_WIN = "https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html"
 KV_WIN_PREF = "https://github.com/kubevirt/common-instancetypes/tree/main/preferences/windows"
-HV_MIG_NET = "https://docs.harvesterhci.io/v1.8/advanced/vm-migration-network"
-KV_MIG = "https://kubevirt.io/user-guide/compute/live_migration/"
 
 VIRT_EXTENSIONS = ("vmx", "svm")
 HOST_MODELS = ("host-model", "host-passthrough")
@@ -146,7 +143,6 @@ def _overcommit(vms, cluster, cfg):
     return findings, _counts(len(cluster.nodes) - len(findings), len(findings))
 
 
-
 def _per_vm(rule_id, severity, vms, check):
     """Run a per-VM check that needs cluster facts; check returns (status, detail)."""
     findings, c = [], _counts()
@@ -156,12 +152,6 @@ def _per_vm(rule_id, severity, vms, check):
         if status == "finding":
             findings.append(Finding(rule_id, severity, "%s/%s" % vm.key, detail))
     return findings, c
-
-
-def _windows_out_of_scope(vm):
-    if vm.os_family == "unknown":
-        return ("na", "OS unknown")
-    return None if vm.os_family == "windows" else ("pass", "")
 
 
 def _vbs_default_windows(vm):

@@ -1,12 +1,10 @@
 from harvester_reports.rules.base import Result, Rule
+from harvester_reports.rules.common import HV_MIG_NET, KV_HW, KV_MIG, SUSE_WIN
+from harvester_reports.rules.common import windows_scope as _windows_scope_tuple
 
-SUSE_WIN = "https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html"
-KV_HW = "https://kubevirt.io/user-guide/compute/virtual_hardware/"
 KV_NET = "https://kubevirt.io/user-guide/network/interfaces_and_networks/"
 KV_CPU = "https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/"
-KV_MIG = "https://kubevirt.io/user-guide/compute/live_migration/"
 KV_DISK = "https://kubevirt.io/user-guide/storage/disks_and_volumes/"
-HV_MIG_NET = "https://docs.harvesterhci.io/v1.8/advanced/vm-migration-network"
 QEMU_HV = "https://www.qemu.org/docs/master/system/i386/hyperv.html"
 LIBVIRT_DISK = "https://libvirt.org/formatdomain.html#hard-drives-floppy-disks-cdroms"
 RH_INVTSC = "https://bugzilla.redhat.com/show_bug.cgi?id=2100054"
@@ -103,12 +101,13 @@ def _large_vm(vm, cfg):
     return ok() if vm.dedicated_cpu else bad("%d vCPU / %g GiB without dedicated CPU placement" % (vm.vcpu, vm.memory_gib))
 
 
-
 def _windows_scope(vm):
     """None when the VM is Windows (rule applies), else the Result for a VM out of scope."""
-    if vm.os_family == "unknown":
-        return na("OS unknown")
-    return None if vm.os_family == "windows" else ok()
+    out = _windows_scope_tuple(vm)
+    if out is None:
+        return None
+    status, detail = out
+    return na(detail) if status == "na" else ok()
 
 
 def _migration_single_stream(vm, cfg):
