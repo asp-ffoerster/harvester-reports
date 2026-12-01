@@ -184,6 +184,32 @@ def test_shutdown_grace_unknown_os_is_na():
     assert statuses("WIN-SHUTDOWN-GRACE", [vm("a", os_family="unknown", termination_grace_seconds=1)])[1]["na"] == 1
 
 
+def test_win_reserved_memory_uses_reserved_memory_then_the_overhead_ratio():
+    vms = [vm("a", memory_gib=16, reserved_memory_gib=0.1), vm("b", memory_gib=16, reserved_memory_gib=0.25),
+           vm("c", memory_gib=8, reserved_memory_gib=0.1), vm("d", memory_gib=16, reserved_memory_gib=None),
+           vm("e", os_family="linux", memory_gib=16, reserved_memory_gib=0.1),
+           vm("f", os_family="unknown", memory_gib=16, reserved_memory_gib=0.1),
+           vm("g", memory_gib=0.0, reserved_memory_gib=0.1)]
+    targets, counts = statuses("WIN-RESERVED-MEMORY", vms)
+    assert targets == ["ns/a"] and counts == {"pass": 3, "finding": 1, "na": 3}
+
+
+def test_win_reserved_memory_covered_by_the_overhead_ratio_setting():
+    # same VM that was a finding above: a positive ratio covers it and the detail names the setting.
+    low = vm("a", memory_gib=16, reserved_memory_gib=0.1)
+    targets, counts = statuses("WIN-RESERVED-MEMORY", [low], ClusterFacts(additional_guest_memory_overhead_ratio=1.5))
+    assert targets == [] and counts == {"pass": 1, "finding": 0, "na": 0}
+    findings, _ = FLEET_BY_ID["WIN-RESERVED-MEMORY"].check_fleet(
+        [low], ClusterFacts(additional_guest_memory_overhead_ratio=1.5), DEFAULTS)
+    assert findings == []
+
+
+def test_win_reserved_memory_ratio_absent_or_zero_keeps_todays_logic():
+    low = vm("a", memory_gib=16, reserved_memory_gib=0.1)
+    assert statuses("WIN-RESERVED-MEMORY", [low], ClusterFacts())[0] == ["ns/a"]
+    assert statuses("WIN-RESERVED-MEMORY", [low], ClusterFacts(additional_guest_memory_overhead_ratio=0.0))[0] == ["ns/a"]
+
+
 def test_migration_network():
     assert statuses("MIGRATION-NETWORK", [], ClusterFacts(migration_network=""))[1] == {"pass": 0, "finding": 1, "na": 0}
     assert statuses("MIGRATION-NETWORK", [], ClusterFacts(migration_network='{"vlan":100}'))[1]["pass"] == 1

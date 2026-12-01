@@ -279,7 +279,8 @@ def test_unknown_config_key_is_a_warning_not_a_print(capsys):
 
 NEW_VM_FIELDS = ("os_version_id", "os_kernel_release", "cpu_features", "termination_grace_seconds",
                  "reserved_memory_gib", "panic_devices")
-NEW_FACT_FIELDS = ("default_cpu_model", "default_grace_seconds", "migration_network")
+NEW_FACT_FIELDS = ("default_cpu_model", "default_grace_seconds", "migration_network",
+                   "additional_guest_memory_overhead_ratio")
 
 
 def test_a_0_2_0_report_without_the_0_3_0_fields_reads_with_defaults():
@@ -298,6 +299,7 @@ def test_a_0_2_0_report_without_the_0_3_0_fields_reads_with_defaults():
     assert vm.termination_grace_seconds is None and vm.reserved_memory_gib is None
     facts = old.clusters[0].cluster
     assert facts.default_cpu_model is None and facts.default_grace_seconds is None and facts.migration_network is None
+    assert facts.additional_guest_memory_overhead_ratio is None
     json.dumps(old.to_dict(), allow_nan=False)
 
 

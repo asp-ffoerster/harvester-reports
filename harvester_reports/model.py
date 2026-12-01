@@ -95,6 +95,7 @@ class ClusterFacts:
     default_cpu_model: Optional[str] = None  # KubeVirt cpuModel; "" = unset (host-model), None = not read
     default_grace_seconds: Optional[int] = None  # default-vm-termination-grace-period-seconds
     migration_network: Optional[str] = None  # vm-migration-network; "" = empty or absent, None = not read
+    additional_guest_memory_overhead_ratio: Optional[float] = None  # None = absent/unreadable/not read
 
 
 def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:
@@ -215,6 +216,11 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
             c.migration_network = value
         if name == "default-vm-termination-grace-period-seconds" and str(value).strip().isdigit():
             c.default_grace_seconds = int(value)
+        if name == "additional-guest-memory-overhead-ratio" and value:
+            try:
+                c.additional_guest_memory_overhead_ratio = float(value)
+            except ValueError:
+                pass  # unreadable: left at None, the per-VM reserved-memory logic applies
     return c
 
 

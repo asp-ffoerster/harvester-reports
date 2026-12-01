@@ -97,16 +97,6 @@ def test_migration_single_stream():
     assert RULES_BY_ID["MIGRATION-SINGLE-STREAM"].check(win(cpu_limit=8.0, memory_gib=16), cfg).status == "finding"
 
 
-def test_win_reserved_memory():
-    assert check("WIN-RESERVED-MEMORY", win(memory_gib=16, reserved_memory_gib=0.1)) == "finding"
-    assert check("WIN-RESERVED-MEMORY", win(memory_gib=16, reserved_memory_gib=0.25)) == "pass"
-    assert check("WIN-RESERVED-MEMORY", win(memory_gib=8, reserved_memory_gib=0.1)) == "pass"
-    assert check("WIN-RESERVED-MEMORY", win(memory_gib=16, reserved_memory_gib=None)) == "na"
-    assert check("WIN-RESERVED-MEMORY", win(os_family="linux", memory_gib=16, reserved_memory_gib=0.1)) == "pass"
-    assert check("WIN-RESERVED-MEMORY", win(os_family="unknown", memory_gib=16, reserved_memory_gib=0.1)) == "na"
-    assert check("WIN-RESERVED-MEMORY", win(memory_gib=0.0, reserved_memory_gib=0.1)) == "na"
-
-
 def test_panic_device():
     assert check("PANIC-DEVICE", win(panic_devices=["hyperv"])) == "finding"
     assert check("PANIC-DEVICE", win(panic_devices=["isa"])) == "pass"

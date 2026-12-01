@@ -20,14 +20,16 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   (default 32) of memory migrate over a single stream.
 - `MIGRATION-NETWORK`: the `vm-migration-network` setting is empty.
 - `WIN-RESERVED-MEMORY`: Windows VMs above 8 GiB with less than 256 MiB reserved memory
-  (limits.memory minus guest memory, else the `harvesterhci.io/reservedMemory` annotation).
+  (limits.memory minus guest memory, else the `harvesterhci.io/reservedMemory` annotation);
+  passes without that check when the Harvester `additional-guest-memory-overhead-ratio` setting
+  is above 0, which covers the same risk.
 - `PANIC-DEVICE`: Hyper-V panic device on a Windows VM.
 - `DISK-CACHE-POLICY`: disk `cache` writeback/unsafe or `errorPolicy` report/ignore/enospace.
 - `INVTSC-WINDOWS`: `invtsc` required or forced on a Windows VM.
 - New VM fields in `report.json` (guest OS version and build, CPU features, grace period,
   reserved memory, panic devices, disk cache and error policy) and cluster facts (KubeVirt default
-  CPU model, grace period setting, migration network); reports written by 0.2.0 and 0.1.0 still
-  load, the new fields taking their defaults.
+  CPU model, grace period setting, migration network, guest memory overhead ratio); reports
+  written by 0.2.0 and 0.1.0 still load, the new fields taking their defaults.
 
 ## [0.2.0] - 2026-11-30
 

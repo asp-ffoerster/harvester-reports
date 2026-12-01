@@ -16,6 +16,8 @@ MS_VDC = "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/get-st
 MS_USN = "https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/detect-and-recover-from-usn-rollback"
 KV_RESTORE = "https://kubevirt.io/user-guide/storage/snapshot_restore_api/"
 HV_SETTINGS_GRACE = "https://docs.harvesterhci.io/v1.8/advanced/index#default-vm-termination-grace-period-seconds"
+HV_SETTINGS_OVERHEAD = "https://docs.harvesterhci.io/v1.8/advanced/index#additional-guest-memory-overhead-ratio"
+SUSE_WIN = "https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html"
 KV_WIN_PREF = "https://github.com/kubevirt/common-instancetypes/tree/main/preferences/windows"
 HV_MIG_NET = "https://docs.harvesterhci.io/v1.8/advanced/vm-migration-network"
 KV_MIG = "https://kubevirt.io/user-guide/compute/live_migration/"
@@ -23,6 +25,8 @@ KV_MIG = "https://kubevirt.io/user-guide/compute/live_migration/"
 VIRT_EXTENSIONS = ("vmx", "svm")
 HOST_MODELS = ("host-model", "host-passthrough")
 FIRST_VBS_DEFAULT_BUILD = 22000  # Windows 11 and Windows Server 2025 (26100); Server 2022 is 20348
+WIN_RESERVED_MIN_GIB = 0.25  # 256 MiB
+WIN_RESERVED_ABOVE_GIB = 8
 
 
 def _counts(p=0, f=0, n=0):
@@ -219,6 +223,26 @@ def _shutdown_grace(vms, cluster, cfg):
     return _per_vm("WIN-SHUTDOWN-GRACE", "warning", vms, check)
 
 
+def _win_reserved_memory(vms, cluster, cfg):
+    def check(vm):
+        out = _windows_out_of_scope(vm)
+        if out:
+            return out
+        if vm.memory_gib == 0:
+            return ("na", "memory unknown")
+        if vm.memory_gib <= WIN_RESERVED_ABOVE_GIB:
+            return ("pass", "")
+        ratio = cluster.additional_guest_memory_overhead_ratio
+        if ratio:
+            return ("pass", "covered by additional-guest-memory-overhead-ratio=%g" % ratio)
+        if vm.reserved_memory_gib is None:
+            return ("na", "reserved memory unknown")
+        if vm.reserved_memory_gib < WIN_RESERVED_MIN_GIB - 1e-9:
+            return ("finding", "%g GiB guest memory, %.0f MiB reserved" % (vm.memory_gib, vm.reserved_memory_gib * 1024))
+        return ("pass", "")
+    return _per_vm("WIN-RESERVED-MEMORY", "warning", vms, check)
+
+
 def _migration_network(vms, cluster, cfg):
     if cluster.migration_network is None:
         return [], _counts(n=1)
@@ -273,8 +297,17 @@ FLEET_RULES = [
          "When the grace period expires the VM is powered off; Windows installing updates at shutdown can take "
          "longer than Harvester's default of 120 s. The upstream KubeVirt Windows preference uses 3600 s.",
          "Set spec.template.spec.terminationGracePeriodSeconds: 3600 on Windows VMs; the Harvester setting "
-         "default-vm-termination-grace-period-seconds only applies when a VM is created or updated without one.",
+         "default-vm-termination-grace-period-seconds only applies to a VM created or updated after the setting "
+         "is changed, so an existing VM needs terminationGracePeriodSeconds set in its spec (or an update).",
          True, [HV_SETTINGS_GRACE, KV_WIN_PREF], check_fleet=_shutdown_grace),
+    Rule("WIN-RESERVED-MEMORY", "Windows VM above 8 GiB with less than 256 MiB reserved memory", "warning",
+         "Windows VMs above 8 GiB",
+         "The SUSE documentation warns that a Windows VM with more than 8 GiB and not enough reserved memory "
+         "can crash without warning; the reserved memory is the pod memory left to QEMU outside the guest.",
+         "Set 256 to 512 MiB of reserved memory on the VM (annotation harvesterhci.io/reservedMemory, "
+         "Advanced Options in the UI); guest memory becomes limits.memory minus that value. Not needed when the "
+         "additional-guest-memory-overhead-ratio setting is in use: it adds the same memory overhead to every VM.",
+         True, [SUSE_WIN, HV_SETTINGS_OVERHEAD], check_fleet=_win_reserved_memory),
     Rule("MIGRATION-NETWORK", "No dedicated VM migration network", "info", "cluster",
          "Without vm-migration-network, live migrations run on the management network shared with the control "
          "plane (and with storage traffic when no storage network is set): large migrations converge slower "

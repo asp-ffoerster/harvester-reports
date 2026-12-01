@@ -268,3 +268,19 @@ def test_new_cluster_facts():
     snap.objects["Setting"].append({"metadata": {"name": "vm-migration-network"}, "value": '{"vlan": 100}'})
     _, c = build_model(snap, DEFAULTS)
     assert c.default_cpu_model == "" and c.migration_network == '{"vlan": 100}'
+
+
+def test_additional_guest_memory_overhead_ratio():
+    snap = Snapshot(source="test")
+    _, c = build_model(snap, DEFAULTS)
+    assert c.additional_guest_memory_overhead_ratio is None  # setting absent
+    snap.add("Setting", [{"metadata": {"name": "additional-guest-memory-overhead-ratio"}, "value": "1.5"}])
+    _, c = build_model(snap, DEFAULTS)
+    assert c.additional_guest_memory_overhead_ratio == 1.5
+    snap.objects["Setting"] = [{"metadata": {"name": "additional-guest-memory-overhead-ratio"}, "value": "0"}]
+    _, c = build_model(snap, DEFAULTS)
+    assert c.additional_guest_memory_overhead_ratio == 0.0
+    # unreadable value: kept at None instead of crashing, so the per-VM logic still applies
+    snap.objects["Setting"] = [{"metadata": {"name": "additional-guest-memory-overhead-ratio"}, "value": "not-a-number"}]
+    _, c = build_model(snap, DEFAULTS)
+    assert c.additional_guest_memory_overhead_ratio is None

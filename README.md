@@ -166,11 +166,15 @@ Where some rules get their data:
   object, `host-model` when unset.
 - `WIN-SHUTDOWN-GRACE` reads `terminationGracePeriodSeconds` from the VM. Harvester's VM webhook
   copies the `default-vm-termination-grace-period-seconds` setting (120 s by default) into a VM
-  created or updated without one, so the setting is only the fallback for a VM that has none.
+  created or updated without one, so the setting is only the fallback for a VM that has none; it
+  does not touch an existing VM, which needs the field set in its spec (or an update) to pick up
+  a new default.
 - `WIN-RESERVED-MEMORY` computes the reserved memory as `limits.memory` minus guest memory (the
   webhook sets guest memory to the limit minus the `harvesterhci.io/reservedMemory` annotation;
-  without it, minus 100 MiB, or nothing when the `additional-guest-memory-overhead-ratio` setting
-  is in use); the annotation is used only when the guest memory is not in the spec.
+  without it, minus 100 MiB); the annotation is used only when the guest memory is not in the
+  spec. When the `additional-guest-memory-overhead-ratio` setting is set above 0, it adds the
+  same overhead to every VM's virt-launcher pod, so the rule passes without checking the reserved
+  memory.
 
 ## Library API
 

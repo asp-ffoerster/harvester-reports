@@ -21,8 +21,6 @@ RISKY_CACHE = ("writeback", "unsafe")
 # report and ignore hand I/O errors to the guest or drop them; enospace does the same for every error
 # but a full host disk. KubeVirt's default (stop) pauses the VM until the storage path recovers.
 RISKY_ERROR_POLICY = ("ignore", "report", "enospace")
-WIN_RESERVED_MIN_GIB = 0.25  # 256 MiB
-WIN_RESERVED_ABOVE_GIB = 8
 
 
 def ok(detail=""):
@@ -123,21 +121,6 @@ def _migration_single_stream(vm, cfg):
     return bad("%g GiB with a CPU limit of %g: single-stream migration" % (vm.memory_gib, vm.cpu_limit))
 
 
-def _win_reserved_memory(vm, cfg):
-    out = _windows_scope(vm)
-    if out:
-        return out
-    if vm.memory_gib == 0:
-        return na("memory unknown")
-    if vm.memory_gib <= WIN_RESERVED_ABOVE_GIB:
-        return ok()
-    if vm.reserved_memory_gib is None:
-        return na("reserved memory unknown")
-    if vm.reserved_memory_gib < WIN_RESERVED_MIN_GIB - 1e-9:
-        return bad("%g GiB guest memory, %.0f MiB reserved" % (vm.memory_gib, vm.reserved_memory_gib * 1024))
-    return ok()
-
-
 def _panic_device(vm, cfg):
     out = _windows_scope(vm)
     if out:
@@ -207,13 +190,6 @@ VM_RULES = [
          "Use a dedicated vm-migration-network, allow auto-converge and size completionTimeoutPerGiB in the "
          "kubevirt-migration setting; migrate busy VMs in quiet hours.",
          False, [KV_MIG, HV_MIG_NET], check=_migration_single_stream),
-    Rule("WIN-RESERVED-MEMORY", "Windows VM above 8 GiB with less than 256 MiB reserved memory", "warning",
-         "Windows VMs above 8 GiB",
-         "The SUSE documentation warns that a Windows VM with more than 8 GiB and not enough reserved memory "
-         "can crash without warning; the reserved memory is the pod memory left to QEMU outside the guest.",
-         "Set 256 to 512 MiB of reserved memory on the VM (annotation harvesterhci.io/reservedMemory, "
-         "Advanced Options in the UI); guest memory becomes limits.memory minus that value.",
-         True, [SUSE_WIN], check=_win_reserved_memory),
     Rule("PANIC-DEVICE", "Hyper-V panic device on a Windows VM", "warning", "Windows VMs",
          "QEMU documents that the Hyper-V crash notification, with the default action, blocks crash dump "
          "generation by Windows: a blue screen leaves no dump to analyse.",
