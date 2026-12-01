@@ -88,6 +88,21 @@ def test_resilience_settings_absent_and_unread():
     assert run("CLUSTER-RESILIENCE-SETTINGS", [], garbled)[1]["na"] == 1
 
 
+def test_resilience_settings_documents_assumed_defaults_in_the_detail():
+    # the Setting kind was read, but the ntp-servers object itself was never found (as opposed to
+    # found with an explicit empty value): the detail must say the default was assumed
+    missing = ClusterFacts(settings_read=True, harvester_settings={"vm-force-reset-policy": '{"enable":false}'})
+    findings, _ = run("CLUSTER-RESILIENCE-SETTINGS", [], missing)
+    ntp = [f for f in findings if f.target == "settings/ntp-servers"][0]
+    assert "default assumed" in ntp.detail
+    reset = [f for f in findings if f.target == "settings/vm-force-reset-policy"][0]
+    assert "default assumed" not in reset.detail  # this one has an explicit value: no assumption made
+    explicit_empty = ClusterFacts(settings_read=True, harvester_settings={"ntp-servers": '{"ntpServers":[]}'})
+    findings, _ = run("CLUSTER-RESILIENCE-SETTINGS", [], explicit_empty)
+    ntp2 = [f for f in findings if f.target == "settings/ntp-servers"][0]
+    assert "default assumed" not in ntp2.detail
+
+
 # ---- 23 NODE-HYGIENE ----------------------------------------------------------------------------
 
 def test_node_hygiene():

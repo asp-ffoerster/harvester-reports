@@ -69,6 +69,12 @@ def _resilience(vms, cluster, cfg):
     s = cluster.harvester_settings
     findings, c = [], counts()
 
+    def absent_note(name):
+        # the Setting kind was read but this exact object was never found at all (as opposed to
+        # found with an explicit, confirmed empty value): say so, since the finding then reflects
+        # Harvester's own default rather than a value actually seen in the snapshot.
+        return "" if name in s else " (no %s setting object found: Harvester's default assumed)" % name
+
     def unit(name, state, severity, detail):
         if state is None:
             c["na"] += 1
@@ -76,7 +82,8 @@ def _resilience(vms, cluster, cfg):
             c["pass"] += 1
         else:
             c["finding"] += 1
-            findings.append(Finding("CLUSTER-RESILIENCE-SETTINGS", severity, "settings/" + name, detail))
+            findings.append(Finding("CLUSTER-RESILIENCE-SETTINGS", severity, "settings/" + name,
+                                    detail + absent_note(name)))
 
     unit("vm-force-reset-policy", _enabled(s.get("vm-force-reset-policy"), True), "warning",
          "disabled: VMs of a failed node are not restarted elsewhere")
