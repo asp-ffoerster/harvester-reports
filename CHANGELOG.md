@@ -45,6 +45,8 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 - Network and cluster rules: `NET-MTU-CONSISTENCY`, `RUNSTRATEGY-HA-GAP`,
   `CLUSTER-RESILIENCE-SETTINGS` (force reset policy, RKE2 certificate rotation, NTP servers),
   `NODE-HYGIENE`.
+- New threshold `migration_failure_max_age_days` (7): the maximum age of a failed migration still
+  counted by `MIGRATION-FAILURE-HISTORY`.
 
 ### Changed
 
@@ -53,6 +55,31 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 - Tuned after a run on a real production bundle: `CPU-MODEL-NOT-PORTABLE`, `WIN-LEFTOVER-DEVICES`,
   `WIN-MEMORY-HOTPLUG-NO-DRIVER`, `WIN-TPM-NOT-PERSISTENT`, `LONGHORN-REDUNDANCY` and
   `BACKUP-COVERAGE` as described above, to cut noise that applied to nearly every VM.
+- Fixed after a second review pass:
+  - `VMI-PAUSED-OR-ERROR` exempts both `PausedByUser` and the transient `PausedByMigrationMonitor`
+    reason (KubeVirt 1.7 uses `PausedByUser`, not the `PausedUser` string this rule used to check).
+  - `STORAGE_KINDS` now also requires `StorageClass`: when it failed to be read, every disk
+    provisioner resolved to `None` and `NO-STORAGE-NETWORK`, the `backup-target` and
+    `csi-driver-config` parts of `BACKUP-COVERAGE`, and `LONGHORN-REDUNDANCY` wrongly passed
+    instead of reporting not evaluable.
+  - `DISK-FILESYSTEM-MODE` and `LONGHORN-REDUNDANCY` report not evaluable, not pass, for a disk
+    whose claim could not be resolved (including a Longhorn volume missing with no
+    `numberOfReplicas` in its storage class).
+  - `VM-MIGRATION-TARGETS` adds the `cpu-model-migration.node.kubevirt.io/<model>` and
+    `host-model-required-features` constraints KubeVirt only sets on the next migration's target
+    pod (never on the running source pod) for a host-model VM, derived from the source node's own
+    `host-model-cpu`/`host-model-required-features` labels; a single target is info, not warning,
+    on a cluster with only 2 schedulable VM nodes (structural, not a configuration gap).
+  - `CLUSTER-RESILIENCE-SETTINGS` documents in the finding detail when a setting object was not
+    found at all (Harvester's own default assumed) rather than found with an explicit value.
+  - `snapshot-max-count` (Longhorn's own per-volume snapshot cap) is no longer collected: no rule
+    reads it, and checking "near the cap" would need each Longhorn volume's own snapshot count,
+    which is not read either.
+  - `MIGRATION-FAILURE-HISTORY` ignores failed migrations older than the new
+    `migration_failure_max_age_days` threshold (default 7) and is not evaluable, rather than always
+    counted or always ignored, when a failed migration's timestamp cannot be read.
+  - `WIN-MEMORY-HOTPLUG-NO-DRIVER` title renamed to "Windows VM with memory hot-added without a
+    guest driver" (unchanged behaviour).
 
 ## [0.3.0] - 2026-12-01
 

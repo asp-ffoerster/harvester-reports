@@ -75,7 +75,10 @@ Least privilege note on pods: the tool lists pods only with the label selector
 the running launcher pod of each VM (name, node, `nodeSelector`, required node affinity, phase),
 never containers, environment variables or volumes. Kubernetes RBAC cannot restrict a `list` by
 label, so the granted permission is wider than what is used: drop `pods` from the role if that is
-not acceptable, and `VM-MIGRATION-TARGETS` becomes not evaluable. The Longhorn resources are
+not acceptable, and `VM-MIGRATION-TARGETS` becomes not evaluable. A middle ground: keep `pods` out
+of the cluster-wide `ClusterRole` and instead grant it through a `Role` and `RoleBinding` in each
+namespace that actually runs VMs, so the `list` permission (still wider than the label selector
+needs) is scoped to those namespaces instead of the whole cluster. The Longhorn resources are
 optional: on a cluster without Longhorn their absence is not an error, and the Longhorn rules are
 not evaluable.
 
@@ -106,8 +109,8 @@ vCPU delay, RX drops) are reported as "not evaluable" instead of pass or finding
 - `--config FILE`: overrides default thresholds (domain controller name patterns and minimum
   sizing, large VM thresholds, the memory above which single-stream migration is reported, the
   minimum Windows shutdown grace period, latest known VMDP driver versions, the maximum backup
-  age, snapshot age and count, the lowest acceptable Longhorn minimal available storage
-  percentage, metric warning thresholds); see
+  age, snapshot age and count, the maximum age of a failed migration still counted, the lowest
+  acceptable Longhorn minimal available storage percentage, metric warning thresholds); see
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
 
@@ -217,11 +220,16 @@ Where some rules get their data:
   setting being read and simply absent or 0, which still runs the per-VM check above).
 - `VM-MIGRATION-TARGETS` evaluates the running virt-launcher pod's `nodeSelector` and required
   node affinity against the labels of the other Ready, schedulable nodes (the scheduler's own
-  semantics, taints aside): no target is critical, one target is a warning. Only the selector
-  keys a new migration target pod would get are used (those KubeVirt regenerates, such as CPU
-  model and feature labels, plus the VM's own `nodeSelector`): a hostname pin left on the pod by a
-  past "migrate to node" request is ignored. The pod is matched to its VM by the VMI uid. A single-node cluster
-  is out of scope (pass); without the launcher pod the VM is not evaluable.
+  semantics, taints aside): no target is critical, one target is a warning, except on a cluster
+  with only 2 such nodes, where a single target is structural (info). Only the selector keys a new
+  migration target pod would get are used (those KubeVirt regenerates, such as CPU model and
+  feature labels, plus the VM's own `nodeSelector`): a hostname pin left on the pod by a past
+  "migrate to node" request is ignored. For a host-model VM, KubeVirt adds the
+  `cpu-model-migration.node.kubevirt.io/<model>` and `host-model-required-features` constraints
+  only to the next migration's target pod, never to the running source pod; they are derived
+  instead from the source node's own `host-model-cpu`/`host-model-required-features` labels. The
+  pod is matched to its VM by the VMI uid. A single-node cluster is out of scope (pass); without
+  the launcher pod the VM is not evaluable.
 - `CPU-MODEL-NOT-PORTABLE` uses the VM's CPU model, else the `KubeVirt` `cpuModel`, else
   `host-model`; host-model and host-passthrough are a warning, except the implicit host-model on a
   homogeneous cluster (every Ready node reports the same `host-model-cpu` and `cpu-feature`
@@ -233,6 +241,12 @@ Where some rules get their data:
   aggregate (it does not simulate per-VM placement).
 - `UPGRADE-MIGRATION-FAILURE-POLICY` reads `restoreVM` in the `upgrade-config` setting (default
   false) and becomes a warning when running VMs already report `LiveMigratable=False`.
+- `MIGRATION-FAILURE-HISTORY` ages each failed `VirtualMachineInstanceMigration` from its
+  `creationTimestamp` (the running VM's own current failed migration state from the VMI's
+  `migrationState.endTimestamp`, else `startTimestamp`), measured from the capture time; a failure
+  older than `migration_failure_max_age_days` (default 7) is not reported, and a failed migration
+  whose timestamp could not be read at all makes the VM not evaluable rather than silently
+  ignored or always counted.
 - `WIN-MEMORY-HOTPLUG-NO-DRIVER` reads the VMI memory status (`guestAtBoot`, `guestCurrent`, the
   `HotMemoryChange` condition) and `maxGuest` from the VMI spec, else the VM spec: memory actually
   hot-added (`guestCurrent` above `guestAtBoot`) or a `HotMemoryChange` condition is critical;
@@ -248,10 +262,12 @@ Where some rules get their data:
   objects; a bundle without the backup file but with other `harvesterhci.io` files means no
   backup. Disks on a CSI driver other than Longhorn are reported once for the whole fleet (how
   many VMs, which drivers), not per VM, under the target `fleet/external-storage`. Longhorn's own
-  per-volume snapshot count is not read (it needs the Longhorn snapshot objects), so
-  `snapshot-max-count` is only cited. A single replica on a single-node cluster is info, not
-  critical or warning: there is no second node to host another one. The Longhorn rule is not
-  evaluable when the Longhorn resources were not collected.
+  per-volume snapshot limit (`snapshot-max-count`) is not checked and not collected: it would need
+  each Longhorn volume's own snapshot count, which this tool does not read. A single replica on a
+  single-node cluster is info, not critical or warning: there is no second node to host another
+  one. The Longhorn rule is not evaluable when the Longhorn resources were not collected, and a
+  Longhorn-provisioned disk whose volume and storage class both carry no replica count is not
+  evaluable either (not assumed to pass).
 - `CLUSTER-RESILIENCE-SETTINGS` treats an absent setting as Harvester's default
   (`vm-force-reset-policy` enabled, `auto-rotate-rke2-certs` disabled, no NTP server).
   `NODE-HYGIENE` reports cordoned or maintenance nodes, nodes with the KubeVirt
