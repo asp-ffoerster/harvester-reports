@@ -38,6 +38,9 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   Longhorn settings), `NO-STORAGE-NETWORK`, `DISK-FILESYSTEM-MODE`. New thresholds
   `backup_max_age_days` (7), `snapshot_max_age_days` (30), `snapshot_max_count` (10) and
   `longhorn_min_available_percentage` (10).
+- Network and cluster rules: `NET-MTU-CONSISTENCY`, `RUNSTRATEGY-HA-GAP`,
+  `CLUSTER-RESILIENCE-SETTINGS` (force reset policy, RKE2 certificate rotation, NTP servers),
+  `NODE-HYGIENE`.
 
 ### Changed
 

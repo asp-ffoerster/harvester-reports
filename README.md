@@ -142,6 +142,7 @@ needs a guest or VM restart.
 | `AGENT-MISSING` | Guest agent not connected | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `BACKUP-COVERAGE` | VM disks without a recent backup | warning | [link](https://docs.harvesterhci.io/v1.8/vm/backup-restore) |
 | `CLUSTER-N1-HEADROOM` | Not enough room to absorb the loss of the busiest node | warning | [link](https://docs.harvesterhci.io/v1.8/host/) |
+| `CLUSTER-RESILIENCE-SETTINGS` | Cluster settings that weaken recovery | info | [link](https://docs.harvesterhci.io/v1.8/advanced/index) |
 | `CPU-LIMIT-EQ-VCPU` | CPU limit equal to the vCPU count | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
 | `CPU-MODEL-NOT-PORTABLE` | CPU model that limits live migration | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `DC-ANTIAFFINITY` | Domain controller pair without anti-affinity | warning | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
@@ -165,10 +166,13 @@ needs a guest or VM restart.
 | `MIGRATION-NETWORK` | No dedicated VM migration network | info | [link](https://docs.harvesterhci.io/v1.8/advanced/vm-migration-network) |
 | `MIGRATION-SINGLE-STREAM` | Large VM migrated over a single stream | info | [link](https://kubevirt.io/user-guide/compute/live_migration/) |
 | `NAD-CONTAINER-IF` | Bridge network without disableContainerInterface | warning | [link](https://github.com/harvester/harvester/issues/10653) |
+| `NET-MTU-CONSISTENCY` | Inconsistent MTU in a cluster network | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `NET-SINGLE-QUEUE` | Single network queue on a multi-vCPU VM | info | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
 | `NO-STORAGE-NETWORK` | Longhorn without a dedicated storage network | warning | [link](https://docs.harvesterhci.io/v1.8/advanced/storagenetwork) |
+| `NODE-HYGIENE` | Node state or version differences | info | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `NODE-OVERCOMMIT` | Host overcommit above thresholds | info | |
 | `PANIC-DEVICE` | Hyper-V panic device on a Windows VM | warning | [link](https://www.qemu.org/docs/master/system/i386/hyperv.html) |
+| `RUNSTRATEGY-HA-GAP` | VM not restarted automatically after a failure | info | [link](https://kubevirt.io/user-guide/compute/run_strategies/) |
 | `SNAPSHOT-ACCUMULATION` | Old or numerous VM snapshots | info | [link](https://docs.harvesterhci.io/v1.8/vm/backup-restore) |
 | `UPGRADE-MIGRATION-FAILURE-POLICY` | Upgrade policy for VMs that cannot be migrated | info | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
 | `VM-MIGRATION-TARGETS` | Running VM with fewer than two migration targets | critical | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
@@ -237,6 +241,11 @@ Where some rules get their data:
   backup. Longhorn's own per-volume snapshot count is not read (it needs the Longhorn snapshot
   objects), so `snapshot-max-count` is only cited. The Longhorn rule is not evaluable when the
   Longhorn resources were not collected.
+- `CLUSTER-RESILIENCE-SETTINGS` treats an absent setting as Harvester's default
+  (`vm-force-reset-policy` enabled, `auto-rotate-rke2-certs` disabled, no NTP server).
+  `NODE-HYGIENE` reports cordoned or maintenance nodes, nodes with the KubeVirt
+  `obsolete-host-model` label, kernel or OS image differences, and fewer than two CPU manager
+  nodes when VMs use dedicated CPUs.
 - Some findings carry a severity different from their rule's (for example one migration target
   is a warning under a critical rule): the finding severity is the one counted in the KPIs.
 

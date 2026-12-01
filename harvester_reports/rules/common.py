@@ -3,6 +3,7 @@
 SUSE_WIN = "https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html"
 KV_HW = "https://kubevirt.io/user-guide/compute/virtual_hardware/"
 KV_MIG = "https://kubevirt.io/user-guide/compute/live_migration/"
+KV_CPU_DEDICATED = "https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/"
 HV_MIG_NET = "https://docs.harvesterhci.io/v1.8/advanced/vm-migration-network"
 
 

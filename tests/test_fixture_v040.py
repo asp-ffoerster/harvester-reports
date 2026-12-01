@@ -39,7 +39,12 @@ def findings(cluster, rule_id):
                              "longhorn/replica-soft-anti-affinity": "warning"}),
     ("NO-STORAGE-NETWORK", {"settings/storage-network": "warning"}),
     ("DISK-FILESYSTEM-MODE", {"demo/win-sql": "info"}),
+    ("NET-MTU-CONSISTENCY", {"clusternetwork/vmnet": "warning"}),
+    ("RUNSTRATEGY-HA-GAP", {"demo/win-legacy": "info"}),
+    ("CLUSTER-RESILIENCE-SETTINGS", {"settings/auto-rotate-rke2-certs": "info", "settings/ntp-servers": "warning"}),
+    ("NODE-HYGIENE", {"node-d": "info", "nodes/kernel": "info", "nodes/os-image": "info"}),
 ])
+
 def test_fixture_findings(cluster, rule_id, expected):
     assert findings(cluster, rule_id) == expected
 
@@ -52,3 +57,14 @@ def test_fixture_cpu_model_tsx_case_and_heterogeneous_host_models(cluster):
 
 def test_fixture_migration_targets_na_without_launcher_pod(cluster):
     assert cluster.counts["VM-MIGRATION-TARGETS"] == {"pass": 2, "finding": 2, "na": 1}
+
+
+def test_fixture_exercises_every_0_4_0_rule(cluster):
+    from harvester_reports.rules.availability_rules import AVAILABILITY_RULES
+    from harvester_reports.rules.cluster_rules import CLUSTER_RULES
+    from harvester_reports.rules.storage_rules import STORAGE_RULES
+    from harvester_reports.rules.windows_rules import WINDOWS_RULES
+    new = AVAILABILITY_RULES + WINDOWS_RULES + STORAGE_RULES + CLUSTER_RULES
+    assert len(new) == 24
+    for rule in new:
+        assert cluster.counts[rule.id]["finding"] >= 1, rule.id
