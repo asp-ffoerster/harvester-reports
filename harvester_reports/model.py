@@ -406,7 +406,28 @@ def _resolve_storage(vms, snap: Snapshot) -> None:
                 d["replicas"] = _int_or((sc.get("parameters") or {}).get("numberOfReplicas"), None)
 
 
+# nodeSelector keys that KubeVirt derives from the VM and the node labeller; they are recomputed for
+# every migration target pod, unlike a node pin added by one migration request.
+GENERATED_SELECTOR = (".node.kubevirt.io/", "node.kubevirt.io/", "kubevirt.io/schedulable", "kubernetes.io/arch",
+                      "cpumanager")
+
+
+def _carried_selector(pod: dict, vmi_selector: dict) -> Dict[str, str]:
+    """The nodeSelector the next migration target pod will get: what KubeVirt regenerates (CPU model
+    and feature labels, schedulable, arch) plus the VMI's own nodeSelector. A pin found only on the
+    current pod (Harvester's "migrate to node" adds the hostname through the migration's
+    addedNodeSelector) does not apply to the next migration."""
+    selector = (pod.get("spec") or {}).get("nodeSelector") or {}
+    return {k: v for k, v in selector.items()
+            if k in vmi_selector or any(g in k for g in GENERATED_SELECTOR[:2]) or k in GENERATED_SELECTOR[2:]}
+
+
 def _attach_runtime_objects(vms, vmis, snap: Snapshot) -> None:
+    templates = {_ns_name(vm): (((vm.get("spec") or {}).get("template") or {}).get("spec") or {}).get("nodeSelector") or {}
+                 for vm in snap.objects.get("VirtualMachine", [])}
+    for key, vmi in vmis.items():
+        if (vmi.get("spec") or {}).get("nodeSelector") is not None:
+            templates[key] = vmi["spec"]["nodeSelector"] or {}
     failed = {}
     for m in snap.objects.get("VirtualMachineInstanceMigration", []):
         if (m.get("status") or {}).get("phase") == "Failed":
@@ -414,9 +435,10 @@ def _attach_runtime_objects(vms, vmis, snap: Snapshot) -> None:
             failed[key] = failed.get(key, 0) + 1
     pods = {}
     for p in snap.objects.get("LauncherPod", []):
-        meta = p.get("metadata") or {}
-        key = (meta.get("namespace", ""), (meta.get("labels") or {}).get("vm.kubevirt.io/name", ""))
-        pods.setdefault(key, []).append(p)
+        labels = (p.get("metadata") or {}).get("labels") or {}
+        # kubevirt.io/created-by is the VMI uid; vm.kubevirt.io/name is truncated for long VM names
+        pods.setdefault(("uid", labels.get("kubevirt.io/created-by", "")), []).append(p)
+        pods.setdefault((p["metadata"].get("namespace", ""), labels.get("vm.kubevirt.io/name", "")), []).append(p)
     backups = {}
     for b in snap.objects.get("VirtualMachineBackup", []):
         meta, spec, status = b.get("metadata") or {}, b.get("spec") or {}, b.get("status") or {}
@@ -430,13 +452,14 @@ def _attach_runtime_objects(vms, vmis, snap: Snapshot) -> None:
             r.failed_migrations = failed.get(r.key, 0)
         if "VirtualMachineBackup" in snap.collected:
             r.backups = sorted(backups.get(r.key, []), key=lambda b: (b["created"], b["name"]), reverse=True)
-        candidates = pods.get(r.key) or []
+        uid = ((vmis.get(r.key) or {}).get("metadata") or {}).get("uid")
+        candidates = (pods.get(("uid", uid)) if uid else None) or pods.get(r.key) or []
         if r.running and candidates:
             pod = next((p for p in candidates if (p.get("spec") or {}).get("nodeName") == r.node), None)
             pod = pod or (candidates[0] if len(candidates) == 1 else None)
             if pod is not None:
                 spec = pod.get("spec") or {}
-                r.launcher_node_selector = dict(spec.get("nodeSelector") or {})
+                r.launcher_node_selector = _carried_selector(pod, templates.get(r.key) or {})
                 r.launcher_affinity = [
                     [{"key": e.get("key", ""), "operator": e.get("operator", ""), "values": list(e.get("values") or [])}
                      for e in term.get("matchExpressions") or []]

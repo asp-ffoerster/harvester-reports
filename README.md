@@ -4,7 +4,8 @@
 Harvester or SUSE Virtualization cluster against a set of documented hardware and tuning rules
 (emulated NIC or disk, missing Windows Hyper-V enlightenments and other Windows guest settings,
 domain controller sizing and restore risks, outdated or mixed guest drivers, disk policies,
-network and migration settings) and writes the result as a
+network and migration settings, live migration and maintenance readiness, backups and Longhorn
+redundancy, cluster resilience settings) and writes the result as a
 self-contained HTML report, plus JSON and CSV files for scripting.
 
 ![Report summary: cluster header, KPI counts and the first findings by rule](docs/images/report-summary.png)
@@ -216,7 +217,10 @@ Where some rules get their data:
   setting being read and simply absent or 0, which still runs the per-VM check above).
 - `VM-MIGRATION-TARGETS` evaluates the running virt-launcher pod's `nodeSelector` and required
   node affinity against the labels of the other Ready, schedulable nodes (the scheduler's own
-  semantics, taints aside): no target is critical, one target is a warning. A single-node cluster
+  semantics, taints aside): no target is critical, one target is a warning. Only the selector
+  keys a new migration target pod would get are used (those KubeVirt regenerates, such as CPU
+  model and feature labels, plus the VM's own `nodeSelector`): a hostname pin left on the pod by a
+  past "migrate to node" request is ignored. The pod is matched to its VM by the VMI uid. A single-node cluster
   is out of scope (pass); without the launcher pod the VM is not evaluable.
 - `CPU-MODEL-NOT-PORTABLE` uses the VM's CPU model, else the `KubeVirt` `cpuModel`, else
   `host-model`; host-model and host-passthrough are a warning, critical when the nodes report

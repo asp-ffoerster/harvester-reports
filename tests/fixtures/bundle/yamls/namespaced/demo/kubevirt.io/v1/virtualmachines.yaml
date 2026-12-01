@@ -81,6 +81,7 @@ items:
     template:
       spec:
         evictionStrategy: LiveMigrateIfPossible
+        nodeSelector: {kubernetes.io/hostname: node-a}
         domain:
           cpu: {sockets: 1, cores: 16, threads: 1}
           memory: {guest: 64Gi}

@@ -10,7 +10,7 @@ KINDS = (
 )
 
 # Only these fields of a virt-launcher pod are kept (never its containers, env or volumes).
-LAUNCHER_LABELS = ("vm.kubevirt.io/name", "kubevirt.io/created-by")
+LAUNCHER_LABELS = ("vm.kubevirt.io/name", "kubevirt.io/created-by", "kubevirt.io/migrationJobUID")
 
 
 def slim_launcher_pod(pod: dict) -> dict:

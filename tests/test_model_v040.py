@@ -226,7 +226,9 @@ def test_stopped_vm_has_unknown_runtime_fields():
 
 def test_failed_migrations_launcher_pod_and_backups():
     snap = Snapshot(source="t")
-    snap.add("VirtualMachine", [_vm()])
+    pinned = _vm()
+    pinned["spec"]["template"]["spec"]["nodeSelector"] = {"a": "b"}
+    snap.add("VirtualMachine", [pinned])
     snap.add("VirtualMachineInstance", [{"metadata": {"namespace": "ns", "name": "w"},
                                          "status": {"phase": "Running", "nodeName": "node-a"}}])
     snap.add("VirtualMachineInstanceMigration", [
@@ -373,3 +375,49 @@ def test_rbac_example_grants_get_list_on_every_live_resource_and_nothing_else():
     for resource in RESOURCES.values():
         assert resource in granted, resource
     assert not any(r.startswith(("secrets", "configmaps")) for r in granted)
+
+
+def _running(name, uid, node_selector=None):
+    vm = _vm(name)
+    if node_selector:
+        vm["spec"]["template"]["spec"]["nodeSelector"] = node_selector
+    vmi = {"metadata": {"namespace": "ns", "name": name, "uid": uid}, "status": {"phase": "Running", "nodeName": "n1"}}
+    return vm, vmi
+
+
+def test_launcher_pod_is_matched_by_vmi_uid_when_the_name_label_is_truncated():
+    vm, vmi = _running("app-with-a-very-long-name-example-invalid", "uid-1", {"a": "b"})
+    pod = {"metadata": {"namespace": "ns", "labels": {"vm.kubevirt.io/name": "app-with-a-very-long-name",
+                                                       "kubevirt.io/created-by": "uid-1"}},
+           "spec": {"nodeName": "n1", "nodeSelector": {"a": "b"}}, "status": {"phase": "Running"}}
+    snap = Snapshot(source="t")
+    snap.add("VirtualMachine", [vm])
+    snap.add("VirtualMachineInstance", [vmi])
+    snap.add("LauncherPod", [pod])
+    assert _build(snap)[0][0].launcher_node_selector == {"a": "b"}
+
+
+def test_only_regenerated_and_vm_node_selector_keys_are_carried_over():
+    selector = {"kubernetes.io/hostname": "n1", "cpu-model-migration.node.kubevirt.io/Skylake-Server": "true",
+                "kubevirt.io/schedulable": "true", "zone": "a"}
+    pod = {"metadata": {"namespace": "ns", "labels": {"kubevirt.io/created-by": "uid-1",
+                                                       "kubevirt.io/migrationJobUID": "m-1"}},
+           "spec": {"nodeName": "n1", "nodeSelector": selector}, "status": {"phase": "Running"}}
+    for template, expected in (({}, {"cpu-model-migration.node.kubevirt.io/Skylake-Server": "true",
+                                     "kubevirt.io/schedulable": "true"}),
+                               ({"zone": "a"}, {"cpu-model-migration.node.kubevirt.io/Skylake-Server": "true",
+                                                "kubevirt.io/schedulable": "true", "zone": "a"})):
+        vm, vmi = _running("w", "uid-1", template)
+        snap = Snapshot(source="t")
+        snap.add("VirtualMachine", [vm])
+        snap.add("VirtualMachineInstance", [vmi])
+        snap.add("LauncherPod", [pod])
+        assert _build(snap)[0][0].launcher_node_selector == expected
+    # the VMI's own nodeSelector (the source of truth while running) is carried over
+    vm, vmi = _running("w", "uid-1")
+    vmi["spec"] = {"nodeSelector": {"kubernetes.io/hostname": "n1"}}
+    snap = Snapshot(source="t")
+    snap.add("VirtualMachine", [vm])
+    snap.add("VirtualMachineInstance", [vmi])
+    snap.add("LauncherPod", [dict(pod, metadata={"namespace": "ns", "labels": {"kubevirt.io/created-by": "uid-1"}})])
+    assert _build(snap)[0][0].launcher_node_selector["kubernetes.io/hostname"] == "n1"
