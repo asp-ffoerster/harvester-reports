@@ -17,5 +17,6 @@ def test_cli_version(capsys):
 
 
 def test_changelog_has_current_version():
-    text = open("CHANGELOG.md", encoding="utf-8").read()
+    with open("CHANGELOG.md", encoding="utf-8") as fh:
+        text = fh.read()
     assert "## [%s]" % __version__ in text

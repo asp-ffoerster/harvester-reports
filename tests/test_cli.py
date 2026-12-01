@@ -11,7 +11,8 @@ def test_audit_bundle_end_to_end(tmp_path):
     assert rc == 0
     for name in ("report.html", "report.json", "vms.csv", "findings.csv"):
         assert (tmp_path / name).exists()
-    doc = json.load(open(tmp_path / "report.json"))
+    with open(tmp_path / "report.json", encoding="utf-8") as fh:
+        doc = json.load(fh)
     assert doc["schema_version"] == 1 and doc["clusters"][0]["name"] == "demo"
     ids = {f["rule_id"] for f in doc["clusters"][0]["findings"]}
     assert {"HW-EMULATED-NIC", "HW-EMULATED-DISK", "WIN-HYPERV", "DC-SIZING", "AGENT-MISSING",
@@ -46,7 +47,8 @@ def test_live_audit_reports_missing_kubectl_cleanly(tmp_path, monkeypatch, capsy
 def test_audit_files_match_the_renderers(tmp_path):
     from harvester_reports import AuditResult, render_csv, render_html
     assert main(["audit", "--bundle", FIXTURE, "--cluster-name", "demo", "--out", str(tmp_path)]) == 0
-    result = AuditResult.from_dict(json.load(open(tmp_path / "report.json")))
+    with open(tmp_path / "report.json", encoding="utf-8") as fh:
+        result = AuditResult.from_dict(json.load(fh))
     assert (tmp_path / "report.html").read_text(encoding="utf-8") == render_html(result)
     with open(tmp_path / "vms.csv", newline="", encoding="utf-8") as fh:
         assert fh.read() == render_csv(result)["vms.csv"]
@@ -60,7 +62,8 @@ def test_merge_end_to_end(tmp_path, capsys):
     assert rc == 0
     for name in ("report.html", "report.json", "vms.csv", "findings.csv"):
         assert (out / name).exists()
-    doc = json.load(open(out / "report.json"))
+    with open(out / "report.json", encoding="utf-8") as fh:
+        doc = json.load(fh)
     assert [c["name"] for c in doc["clusters"]] == ["demo", "demo2"]
     assert "2 clusters" in (out / "report.html").read_text(encoding="utf-8")
 
@@ -72,7 +75,8 @@ def test_merge_with_a_real_0_1_0_report_on_disk(tmp_path):
     out = tmp_path / "m"
     rc = main(["merge", legacy, str(current / "report.json"), "--out", str(out)])
     assert rc == 0
-    doc = json.load(open(out / "report.json"))
+    with open(out / "report.json", encoding="utf-8") as fh:
+        doc = json.load(fh)
     assert [c["name"] for c in doc["clusters"]] == ["legacy", "current"]
 
 
