@@ -87,6 +87,20 @@ def test_backup_coverage_na_without_storage_or_settings():
     assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 4}
 
 
+def test_backup_coverage_na_when_storage_class_read_failed():
+    # StorageClass failed to be read (only PersistentVolumeClaim is in collected): every disk's
+    # provisioner resolves to None, so the backup-target and csi-driver-config fleet checks must
+    # not conclude "no Longhorn disk" (false pass); they must say they don't know (na).
+    c = facts(collected=["PersistentVolumeClaim", "VirtualMachineBackup", "LonghornVolume", "LonghornSetting"],
+             backup_target_set=False)
+    vms = [vm("x", disks=[disk("root", provisioner=None, replicas=None, robustness=None)], backups=[])]
+    findings, counts = run("BACKUP-COVERAGE", vms, c)
+    assert "settings/backup-target" not in sev(findings)
+    assert "settings/csi-driver-config" not in sev(findings)
+    # the per-vm part already resolved this correctly before the fix (kept as a regression check)
+    assert counts["na"] >= 3
+
+
 # ---- 11 SNAPSHOT-ACCUMULATION ----------------------------------------------------------------------
 
 def test_snapshot_accumulation():
@@ -133,6 +147,24 @@ def test_longhorn_rules_na_without_longhorn():
     assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 3}
 
 
+def test_longhorn_redundancy_na_when_storage_class_read_failed():
+    # StorageClass failed to be read: every provisioner is None, so the per-VM check must not
+    # treat "no resolved Longhorn disk" as a pass.
+    c = facts(collected=["PersistentVolumeClaim", "VirtualMachineBackup", "LonghornVolume", "LonghornSetting"])
+    findings, counts = run("LONGHORN-REDUNDANCY", [vm("x", disks=[disk("root", provisioner=None, replicas=None,
+                                                                       robustness=None)])], c)
+    assert sev(findings) == {}
+    assert counts["na"] >= 1
+
+
+def test_longhorn_redundancy_na_when_volume_and_class_replica_count_both_missing():
+    # a Longhorn-provisioned disk whose LonghornVolume object is missing and whose storage class
+    # carries no numberOfReplicas parameter: we cannot tell the replication level, so na, not pass.
+    findings, counts = run("LONGHORN-REDUNDANCY", [vm("x", disks=[disk("root", replicas=None, robustness=None)])])
+    assert sev(findings) == {}
+    assert counts == {"pass": 0 + 1, "finding": 0, "na": 1}  # +1: the Longhorn settings part still passes
+
+
 def test_longhorn_single_node_cluster_single_replica_is_info():
     c = facts(nodes=[{"name": "n1"}])
     findings, counts = run("LONGHORN-REDUNDANCY",
@@ -177,6 +209,9 @@ def test_disk_filesystem_mode():
     findings, counts = run("DISK-FILESYSTEM-MODE", [vm("x", disks=[disk("root", mode=None, provisioner=None)])],
                            facts(collected=[]))
     assert counts == {"pass": 0, "finding": 0, "na": 1}
+    # storage known, but this one disk's claim could not be resolved (PVC not found): na, not pass
+    findings, counts = run("DISK-FILESYSTEM-MODE", [vm("x", disks=[disk("root", mode=None, provisioner=None)])])
+    assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 1}
 
 
 def test_rule_metadata():

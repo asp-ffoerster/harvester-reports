@@ -1,10 +1,9 @@
 """0.4.0 storage, backup and Longhorn rules."""
 import datetime
-import re
 
 from harvester_reports.model import LONGHORN_DRIVER
 from harvester_reports.rules.base import Finding, Rule
-from harvester_reports.rules.common import counts, evaluate, parse_json
+from harvester_reports.rules.common import counts, evaluate, parse_json, parse_time, reference_time
 
 KV_DISK = "https://kubevirt.io/user-guide/storage/disks_and_volumes/"
 HV_BACKUP = "https://docs.harvesterhci.io/v1.8/vm/backup-restore"
@@ -13,22 +12,9 @@ HV_STORAGE_NET = "https://docs.harvesterhci.io/v1.8/advanced/storagenetwork"
 LH_SETTINGS = "https://longhorn.io/docs/latest/references/settings/"
 LH_BEST = "https://longhorn.io/docs/latest/best-practices/"
 
-STORAGE_KINDS = ("PersistentVolumeClaim",)
+STORAGE_KINDS = ("PersistentVolumeClaim", "StorageClass")
 LONGHORN_KINDS = ("LonghornVolume", "LonghornSetting")
 CLAIM_SOURCES = ("persistentVolumeClaim", "dataVolume")
-
-
-def parse_time(value):
-    """ISO 8601 UTC ("...Z", optional fraction) to an aware datetime, None when unreadable."""
-    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", str(value or ""))
-    if not m:
-        return None
-    return datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
-
-
-def reference_time(cluster):
-    """The capture time of the data (bundle name or live read), else now: ages are measured from it."""
-    return parse_time(cluster.collected_at) or datetime.datetime.now(datetime.timezone.utc)
 
 
 def _data_disks(vm):
@@ -150,7 +136,13 @@ def _longhorn(vms, cluster, cfg):
             return ("pass", "")
         root = _root_disk([d for d in vm.disks if d.get("kind") != "cdrom"])
         notes, severity, only_single_replica = [], "warning", True
+        unresolved = []
         for d in lh:
+            if d.get("replicas") is None and d.get("robustness") is None:
+                # the LonghornVolume object is missing and the storage class carries no
+                # numberOfReplicas parameter: the replication level cannot be determined at all.
+                unresolved.append(d["name"])
+                continue
             if d.get("replicas") == 1:
                 is_root = d is root
                 notes.append("%s has a single replica%s" % (d["name"], " (root disk)" if is_root else ""))
@@ -159,6 +151,8 @@ def _longhorn(vms, cluster, cfg):
                 notes.append("%s is %s" % (d["name"], d["robustness"]))
                 severity = "critical" if d["robustness"] == "faulted" else severity
                 only_single_replica = False
+        if not notes and unresolved:
+            return ("na", "Longhorn volume data not found: %s" % ", ".join(unresolved))
         if not notes:
             return ("pass", "")
         if len(cluster.nodes) == 1 and only_single_replica:
@@ -209,7 +203,12 @@ def _filesystem_mode(vms, cluster, cfg):
         if not _storage_known(cluster):
             return ("na", "volume claims not collected")
         fs = [d["name"] for d in disks if d.get("volume_mode") == "Filesystem"]
-        return ("finding", "Filesystem volume mode: %s" % ", ".join(fs)) if fs else ("pass", "")
+        if fs:
+            return ("finding", "Filesystem volume mode: %s" % ", ".join(fs))
+        unresolved = [d["name"] for d in disks if d.get("volume_mode") is None]
+        if unresolved:
+            return ("na", "volume claim not found: %s" % ", ".join(unresolved))
+        return ("pass", "")
     return evaluate("DISK-FILESYSTEM-MODE", "info", vms, check)
 
 
@@ -223,8 +222,9 @@ STORAGE_RULES = [
          "vendor's or a guest-level backup; add every CSI driver in use to csi-driver-config.",
          False, [HV_BACKUP, HV_CSI], check_fleet=_backup_coverage),
     Rule("SNAPSHOT-ACCUMULATION", "Old or numerous VM snapshots", "info", "all VMs",
-         "Snapshots kept for months, or many of them, consume space and lengthen volume operations; Longhorn "
-         "also caps the snapshots of a volume (snapshot-max-count).",
+         "Snapshots kept for months, or many of them, consume space and lengthen volume operations. Longhorn also "
+         "caps the snapshots of a single volume (snapshot-max-count), but this rule does not check that: it would "
+         "need each Longhorn volume's own snapshot count, which is not collected.",
          "Apply a retention: delete VM snapshots once the change they protect is validated.",
          False, [HV_BACKUP, LH_SETTINGS], check_fleet=_snapshots),
     Rule("LONGHORN-REDUNDANCY", "Longhorn volume or setting with weak redundancy", "warning",
