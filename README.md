@@ -139,13 +139,16 @@ needs a guest or VM restart.
 | ID | Title | Severity | Reference |
 |----|-------|----------|-----------|
 | `AGENT-MISSING` | Guest agent not connected | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
+| `CLUSTER-N1-HEADROOM` | Not enough room to absorb the loss of the busiest node | warning | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `CPU-LIMIT-EQ-VCPU` | CPU limit equal to the vCPU count | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
+| `CPU-MODEL-NOT-PORTABLE` | CPU model that limits live migration | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `DC-ANTIAFFINITY` | Domain controller pair without anti-affinity | warning | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
 | `DC-RESTORE-ROLLBACK` | Domain controller restored from a VM snapshot or backup rolls back AD | info | [link](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/get-started/virtual-dc/virtualized-domain-controllers-hyper-v) |
 | `DC-SIZING` | Undersized domain controller | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
 | `DISK-CACHE-POLICY` | Disk cache or error policy deviating from the safe defaults | warning | [link](https://kubevirt.io/user-guide/storage/disks_and_volumes/) |
 | `DRIVER-MIX` | Mixed guest driver versions | info | [link](https://github.com/SUSE/vmdp/releases) |
 | `DRIVER-OUTDATED` | Guest driver older than the latest known release | info | [link](https://github.com/SUSE/vmdp/releases) |
+| `EVICTION-STRATEGY-NONE` | VM shut down instead of migrated during node maintenance | warning | [link](https://kubevirt.io/user-guide/cluster_admin/node_maintenance/) |
 | `HW-EMULATED-DISK` | Emulated disk bus | critical | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `HW-EMULATED-NIC` | Emulated network card | critical | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
 | `INVTSC-WINDOWS` | Invariant TSC required on a Windows VM | warning | [link](https://bugzilla.redhat.com/show_bug.cgi?id=2100054) |
@@ -154,12 +157,19 @@ needs a guest or VM restart.
 | `MET-RX-DROPS` | Packets dropped towards the guest (measured) | info | |
 | `MET-VCPU-DELAY` | vCPU waiting for host CPU (measured) | warning | |
 | `MIGRATION-BANDWIDTH` | Migration bandwidth not set | info | [link](https://github.com/harvester/harvester/issues/10482) |
+| `MIGRATION-FAILURE-HISTORY` | VM with failed live migrations | warning | [link](https://kubevirt.io/user-guide/cluster_admin/migration_policies/) |
 | `MIGRATION-NETWORK` | No dedicated VM migration network | info | [link](https://docs.harvesterhci.io/v1.8/advanced/vm-migration-network) |
 | `MIGRATION-SINGLE-STREAM` | Large VM migrated over a single stream | info | [link](https://kubevirt.io/user-guide/compute/live_migration/) |
 | `NAD-CONTAINER-IF` | Bridge network without disableContainerInterface | warning | [link](https://github.com/harvester/harvester/issues/10653) |
 | `NET-SINGLE-QUEUE` | Single network queue on a multi-vCPU VM | info | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
 | `NODE-OVERCOMMIT` | Host overcommit above thresholds | info | |
 | `PANIC-DEVICE` | Hyper-V panic device on a Windows VM | warning | [link](https://www.qemu.org/docs/master/system/i386/hyperv.html) |
+| `UPGRADE-MIGRATION-FAILURE-POLICY` | Upgrade policy for VMs that cannot be migrated | info | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
+| `VM-MIGRATION-TARGETS` | Running VM with fewer than two migration targets | critical | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
+| `VM-NOT-MIGRATABLE` | Running VM that cannot live migrate | critical | [link](https://kubevirt.io/user-guide/compute/live_migration/) |
+| `VM-RESTART-REQUIRED` | VM spec changes waiting for a restart | info | [link](https://kubevirt.io/user-guide/user_workloads/vm_rollout_strategies/) |
+| `VMI-OUTDATED-LAUNCHER` | VM still running an outdated virt-launcher image | warning | [link](https://kubevirt.io/user-guide/cluster_admin/updating_and_deletion/) |
+| `VMI-PAUSED-OR-ERROR` | VM paused on I/O error or in an error state | critical | [link](https://kubevirt.io/user-guide/user_workloads/lifecycle/) |
 | `WIN-HYPERV` | Windows without the recommended Hyper-V enlightenments | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
 | `WIN-RESERVED-MEMORY` | Windows VM above 8 GiB with less than 256 MiB reserved memory | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
 | `WIN-SHUTDOWN-GRACE` | Windows VM shutdown grace period below the threshold | warning | [link](https://docs.harvesterhci.io/v1.8/advanced/index#default-vm-termination-grace-period-seconds) |
@@ -189,6 +199,21 @@ Where some rules get their data:
   current cluster this rule mainly matters when the setting has been set to 0 or on an older
   Harvester version. Not evaluable when the `Setting` kind was not read at all (distinct from the
   setting being read and simply absent or 0, which still runs the per-VM check above).
+- `VM-MIGRATION-TARGETS` evaluates the running virt-launcher pod's `nodeSelector` and required
+  node affinity against the labels of the other Ready, schedulable nodes (the scheduler's own
+  semantics, taints aside): no target is critical, one target is a warning. A single-node cluster
+  is out of scope (pass); without the launcher pod the VM is not evaluable.
+- `CPU-MODEL-NOT-PORTABLE` uses the VM's CPU model, else the `KubeVirt` `cpuModel`, else
+  `host-model`; host-model and host-passthrough are a warning, critical when the nodes report
+  different `host-model-cpu` or `cpu-feature` labels; a named model is critical when a node lacks
+  its `cpu-model` label.
+- `CLUSTER-N1-HEADROOM` compares the guest memory and CPU requests (vCPU when no request) of the
+  running VMs on the busiest node with the free allocatable resources of the other nodes, in
+  aggregate (it does not simulate per-VM placement).
+- `UPGRADE-MIGRATION-FAILURE-POLICY` reads `restoreVM` in the `upgrade-config` setting (default
+  false) and becomes a warning when running VMs already report `LiveMigratable=False`.
+- Some findings carry a severity different from their rule's (for example one migration target
+  is a warning under a critical rule): the finding severity is the one counted in the KPIs.
 
 ## Library API
 

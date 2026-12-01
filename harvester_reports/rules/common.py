@@ -12,3 +12,43 @@ def windows_scope(vm):
     if vm.os_family == "unknown":
         return ("na", "OS unknown")
     return None if vm.os_family == "windows" else ("pass", "")
+
+
+def counts(p=0, f=0, n=0):
+    return {"pass": p, "finding": f, "na": n}
+
+
+def evaluate(rule_id, severity, vms, check):
+    """Run a per-VM check that needs cluster facts. check returns (status, detail) or
+    (status, detail, severity) when a finding escalates or lowers the rule's severity."""
+    from harvester_reports.rules.base import Finding
+    findings, c = [], counts()
+    for vm in vms:
+        out = check(vm)
+        status, detail = out[0], out[1]
+        c[status] += 1
+        if status == "finding":
+            findings.append(Finding(rule_id, out[2] if len(out) > 2 else severity, "%s/%s" % vm.key, detail))
+    return findings, c
+
+
+def vm_nodes(cluster):
+    """Nodes that can run VMs: Ready, schedulable and, when labels are known, KubeVirt-schedulable."""
+    out = []
+    for n in cluster.nodes:
+        labels = n.get("labels")
+        if n.get("ready") is False or n.get("unschedulable"):
+            continue
+        if labels and labels.get("kubevirt.io/schedulable") == "false":
+            continue
+        out.append(n)
+    return out
+
+
+def parse_json(value):
+    """json.loads, None for an empty or unreadable value."""
+    import json
+    try:
+        return json.loads(value) if value else None
+    except ValueError:
+        return None

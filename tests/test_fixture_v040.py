@@ -1,0 +1,42 @@
+"""The fixture bundle exercises every 0.4.0 rule with fictitious objects (see the fixture files)."""
+import os
+
+import pytest
+
+from harvester_reports.api import audit
+
+FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "bundle")
+
+
+@pytest.fixture(scope="module")
+def cluster():
+    return audit(bundle=FIXTURE).clusters[0]
+
+
+def findings(cluster, rule_id):
+    return {f.target: f.severity for f in cluster.findings if f.rule_id == rule_id}
+
+
+@pytest.mark.parametrize("rule_id, expected", [
+    ("VM-NOT-MIGRATABLE", {"demo/win-legacy": "critical"}),
+    ("VM-MIGRATION-TARGETS", {"demo/linux-app": "critical", "demo/win-dc01": "warning"}),
+    ("EVICTION-STRATEGY-NONE", {"demo/win-legacy": "warning"}),
+    ("CLUSTER-N1-HEADROOM", {"node-a": "warning"}),
+    ("VMI-PAUSED-OR-ERROR", {"demo/win-legacy": "critical"}),
+    ("MIGRATION-FAILURE-HISTORY", {"demo/linux-app": "warning"}),
+    ("UPGRADE-MIGRATION-FAILURE-POLICY", {"settings/upgrade-config": "warning"}),
+    ("VMI-OUTDATED-LAUNCHER", {"demo/linux-app": "warning"}),
+    ("VM-RESTART-REQUIRED", {"demo/win-dc01": "info"}),
+])
+def test_fixture_findings(cluster, rule_id, expected):
+    assert findings(cluster, rule_id) == expected
+
+
+def test_fixture_cpu_model_tsx_case_and_heterogeneous_host_models(cluster):
+    got = findings(cluster, "CPU-MODEL-NOT-PORTABLE")
+    assert got["demo/win-dc01"] == "critical"  # named model missing on node-a and node-b
+    assert set(got.values()) == {"critical"}  # node-c reports another host model
+
+
+def test_fixture_migration_targets_na_without_launcher_pod(cluster):
+    assert cluster.counts["VM-MIGRATION-TARGETS"] == {"pass": 2, "finding": 2, "na": 1}

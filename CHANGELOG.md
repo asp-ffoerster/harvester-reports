@@ -23,6 +23,13 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   Harvester and Longhorn settings, VLAN config MTUs, capture time); `backup-target` is reduced to
   a boolean, its value (which may hold credentials) is never kept.
 
+- Migration and availability rules: `VM-NOT-MIGRATABLE`, `VM-MIGRATION-TARGETS` (critical with no
+  other node able to host the VM, warning with one), `CPU-MODEL-NOT-PORTABLE` (warning, critical
+  when node CPU labels differ or a named model is missing on a node), `EVICTION-STRATEGY-NONE`,
+  `CLUSTER-N1-HEADROOM`, `VMI-PAUSED-OR-ERROR`, `MIGRATION-FAILURE-HISTORY`,
+  `UPGRADE-MIGRATION-FAILURE-POLICY` (info, warning when non-migratable VMs are running),
+  `VMI-OUTDATED-LAUNCHER`, `VM-RESTART-REQUIRED`.
+
 ### Changed
 
 - Bundle loading strips `metadata.managedFields` before parsing and scans the pod files as text,
