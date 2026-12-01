@@ -251,10 +251,30 @@ def test_failed_migrations_launcher_pod_and_backups():
         {"metadata": {"namespace": "ns", "name": "x"}, "spec": {"source": {"name": "other"}}}])
     r = _build(snap)[0][0]
     assert r.failed_migrations == 1
+    assert r.failed_migration_timestamps == [""]  # m1 has no creationTimestamp in this fixture
     assert r.launcher_node_selector == {"a": "b"}  # the pod on the VMI's node, not a migration target
     assert r.launcher_affinity == [[{"key": "k", "operator": "Exists", "values": []}]]
     assert r.backups == [{"name": "b1", "type": "backup", "ready": True, "created": "2026-11-01T00:00:00Z"},
                          {"name": "s1", "type": "snapshot", "ready": False, "created": "2026-10-01T00:00:00Z"}]
+
+
+def test_failed_migration_timestamps_and_live_failure_time():
+    snap = Snapshot(source="t")
+    snap.add("VirtualMachine", [_vm()])
+    snap.add("VirtualMachineInstance", [{"metadata": {"namespace": "ns", "name": "w"},
+                                         "status": {"phase": "Running", "nodeName": "n1",
+                                                    "migrationState": {"failed": True, "failureReason": "timeout",
+                                                                       "endTimestamp": "2026-11-19T00:00:00Z"}}}])
+    snap.add("VirtualMachineInstanceMigration", [
+        {"metadata": {"namespace": "ns", "name": "m1", "creationTimestamp": "2026-11-18T00:00:00Z"},
+         "spec": {"vmiName": "w"}, "status": {"phase": "Failed"}},
+        {"metadata": {"namespace": "ns", "name": "m2"}, "spec": {"vmiName": "w"}, "status": {"phase": "Failed"}},
+        {"metadata": {"namespace": "ns", "name": "m3"}, "spec": {"vmiName": "w"}, "status": {"phase": "Succeeded"}}])
+    r = _build(snap)[0][0]
+    assert r.failed_migrations == 2
+    assert r.failed_migration_timestamps == ["2026-11-18T00:00:00Z", ""]
+    assert r.last_migration_failure == "timeout"
+    assert r.last_migration_failure_time == "2026-11-19T00:00:00Z"
 
 
 def test_disk_storage_is_resolved_through_pvc_storage_class_and_longhorn_volume():
@@ -314,7 +334,8 @@ def test_new_cluster_facts_v040():
         {"metadata": {"name": "ntp-servers"}, "value": '{"ntpServers":[]}'},
         {"metadata": {"name": "upgrade-config"}, "default": '{"restoreVM": false}'},
         {"metadata": {"name": "ssl-certificates"}, "value": "private-key-material"}])
-    snap.add("LonghornSetting", [{"metadata": {"name": "replica-soft-anti-affinity"}, "value": "true"}])
+    snap.add("LonghornSetting", [{"metadata": {"name": "replica-soft-anti-affinity"}, "value": "true"},
+                                 {"metadata": {"name": "snapshot-max-count"}, "value": "250"}])
     snap.add("VlanConfig", [{"metadata": {"name": "vc1"},
                              "spec": {"clusterNetwork": "cn1", "uplink": {"linkAttributes": {"mtu": 9000}}}},
                             {"metadata": {"name": "vc2"}, "spec": {"clusterNetwork": "cn1"}}])

@@ -21,7 +21,10 @@ VMWARE_OUI = ("00:50:56", "00:0c:29", "00:05:69")
 SETTINGS_KEPT = ("upgrade-config", "storage-network", "vm-force-reset-policy", "auto-rotate-rke2-certs",
                  "ntp-servers", "csi-driver-config")
 LONGHORN_SETTINGS_KEPT = ("replica-soft-anti-affinity", "storage-minimal-available-percentage",
-                          "replica-auto-balance", "snapshot-max-count", "default-replica-count")
+                          "replica-auto-balance", "default-replica-count")
+# "snapshot-max-count" (Longhorn's own cap on the snapshots of one volume) is not collected: no
+# rule reads it, and checking "near the cap" would need each LonghornVolume's own snapshot count,
+# which is not read either (see CHANGELOG and the SNAPSHOT-ACCUMULATION rationale).
 LONGHORN_DRIVER = "driver.longhorn.io"
 DEFAULT_MTU = 1500
 
@@ -96,7 +99,10 @@ class VMRecord:
     run_strategy: str = ""
     running_field: Optional[bool] = None  # deprecated spec.running
     failed_migrations: Optional[int] = None  # failed VMIMs kept by KubeVirt; None = kind not collected
+    # creationTimestamp of each failed VMIM kept by KubeVirt, "" when missing; None = kind not collected
+    failed_migration_timestamps: Optional[List[str]] = None
     last_migration_failure: str = ""
+    last_migration_failure_time: str = ""  # VMI migrationState endTimestamp, else startTimestamp; "" when missing
     memory_max_guest_gib: Optional[float] = None
     memory_at_boot_gib: Optional[float] = None
     memory_current_gib: Optional[float] = None
@@ -268,6 +274,7 @@ def _runtime_fields(r: VMRecord, vm: dict, vmi: dict, tmpl: dict, dom: dict, dev
     mig = status.get("migrationState") or {}
     if mig.get("failed"):
         r.last_migration_failure = str(mig.get("failureReason") or "failed")
+        r.last_migration_failure_time = str(mig.get("endTimestamp") or mig.get("startTimestamp") or "")
     vmi_mem = (((vmi.get("spec") or {}).get("domain") or {}).get("memory") or {})
     r.memory_max_guest_gib = _gib_or_none(vmi_mem.get("maxGuest") or (dom.get("memory") or {}).get("maxGuest"))
     mem = status.get("memory") or {}
@@ -431,8 +438,9 @@ def _attach_runtime_objects(vms, vmis, snap: Snapshot) -> None:
     failed = {}
     for m in snap.objects.get("VirtualMachineInstanceMigration", []):
         if (m.get("status") or {}).get("phase") == "Failed":
-            key = ((m.get("metadata") or {}).get("namespace", ""), (m.get("spec") or {}).get("vmiName", ""))
-            failed[key] = failed.get(key, 0) + 1
+            meta = m.get("metadata") or {}
+            key = (meta.get("namespace", ""), (m.get("spec") or {}).get("vmiName", ""))
+            failed.setdefault(key, []).append(str(meta.get("creationTimestamp") or ""))
     pods = {}
     for p in snap.objects.get("LauncherPod", []):
         labels = (p.get("metadata") or {}).get("labels") or {}
@@ -449,7 +457,8 @@ def _attach_runtime_objects(vms, vmis, snap: Snapshot) -> None:
             "created": str(status.get("creationTime") or meta.get("creationTimestamp") or "")})
     for r in vms:
         if "VirtualMachineInstanceMigration" in snap.collected:
-            r.failed_migrations = failed.get(r.key, 0)
+            r.failed_migration_timestamps = failed.get(r.key, [])
+            r.failed_migrations = len(r.failed_migration_timestamps)
         if "VirtualMachineBackup" in snap.collected:
             r.backups = sorted(backups.get(r.key, []), key=lambda b: (b["created"], b["name"]), reverse=True)
         uid = ((vmis.get(r.key) or {}).get("metadata") or {}).get("uid")
