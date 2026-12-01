@@ -168,8 +168,9 @@ Where some rules get their data:
   copies the `default-vm-termination-grace-period-seconds` setting (120 s by default) into a VM
   created or updated without one, so the setting is only the fallback for a VM that has none.
 - `WIN-RESERVED-MEMORY` computes the reserved memory as `limits.memory` minus guest memory (the
-  webhook sets guest memory to the limit minus the `harvesterhci.io/reservedMemory` annotation,
-  100 MiB when absent); the annotation is used only when the guest memory is not in the spec.
+  webhook sets guest memory to the limit minus the `harvesterhci.io/reservedMemory` annotation;
+  without it, minus 100 MiB, or nothing when the `additional-guest-memory-overhead-ratio` setting
+  is in use); the annotation is used only when the guest memory is not in the spec.
 
 ## Library API
 
