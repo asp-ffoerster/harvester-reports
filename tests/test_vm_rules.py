@@ -86,3 +86,63 @@ def test_run_rules_counts():
     findings, counts = run_rules([win(), win(name="b", multiqueue=False)], ClusterFacts(), DEFAULTS)
     assert counts["NET-SINGLE-QUEUE"] == {"pass": 1, "finding": 1, "na": 0}
     assert [f.target for f in findings if f.rule_id == "NET-SINGLE-QUEUE"] == ["ns/b"]
+
+
+def test_migration_single_stream():
+    assert check("MIGRATION-SINGLE-STREAM", win(cpu_limit=8.0, memory_gib=32)) == "finding"
+    assert check("MIGRATION-SINGLE-STREAM", win(cpu_limit=8.0, memory_gib=16)) == "pass"
+    assert check("MIGRATION-SINGLE-STREAM", win(cpu_limit=None, memory_gib=64)) == "pass"
+    assert check("MIGRATION-SINGLE-STREAM", win(cpu_limit=8.0, memory_gib=0.0)) == "na"
+    cfg = dict(DEFAULTS, large_vm_migration_memory_gib=8)
+    assert RULES_BY_ID["MIGRATION-SINGLE-STREAM"].check(win(cpu_limit=8.0, memory_gib=16), cfg).status == "finding"
+
+
+def test_win_reserved_memory():
+    assert check("WIN-RESERVED-MEMORY", win(memory_gib=16, reserved_memory_gib=0.1)) == "finding"
+    assert check("WIN-RESERVED-MEMORY", win(memory_gib=16, reserved_memory_gib=0.25)) == "pass"
+    assert check("WIN-RESERVED-MEMORY", win(memory_gib=8, reserved_memory_gib=0.1)) == "pass"
+    assert check("WIN-RESERVED-MEMORY", win(memory_gib=16, reserved_memory_gib=None)) == "na"
+    assert check("WIN-RESERVED-MEMORY", win(os_family="linux", memory_gib=16, reserved_memory_gib=0.1)) == "pass"
+    assert check("WIN-RESERVED-MEMORY", win(os_family="unknown", memory_gib=16, reserved_memory_gib=0.1)) == "na"
+    assert check("WIN-RESERVED-MEMORY", win(memory_gib=0.0, reserved_memory_gib=0.1)) == "na"
+
+
+def test_panic_device():
+    assert check("PANIC-DEVICE", win(panic_devices=["hyperv"])) == "finding"
+    assert check("PANIC-DEVICE", win(panic_devices=["isa"])) == "pass"
+    assert check("PANIC-DEVICE", win()) == "pass"
+    assert check("PANIC-DEVICE", win(os_family="linux", panic_devices=["hyperv"])) == "pass"
+    assert check("PANIC-DEVICE", win(os_family="unknown", panic_devices=["hyperv"])) == "na"
+
+
+def disk(**kw):
+    d = {"name": "root", "kind": "disk", "bus": "virtio", "cache": "", "error_policy": ""}
+    d.update(kw)
+    return d
+
+
+@pytest.mark.parametrize("kw, expected", [
+    (dict(), "pass"),
+    (dict(cache="none", error_policy="stop"), "pass"),
+    (dict(cache="writethrough"), "pass"),
+    (dict(cache="writeback"), "finding"),
+    (dict(cache="unsafe"), "finding"),
+    (dict(error_policy="ignore"), "finding"),
+    (dict(error_policy="report"), "finding"),
+    (dict(error_policy="enospace"), "finding"),
+])
+def test_disk_cache_policy(kw, expected):
+    assert check("DISK-CACHE-POLICY", win(os_family="linux", disks=[disk(**kw)])) == expected
+
+
+def test_disk_cache_policy_reads_disks_from_older_reports():
+    assert check("DISK-CACHE-POLICY", win(disks=[{"name": "root", "kind": "disk", "bus": "virtio"}])) == "pass"
+
+
+def test_invtsc_windows():
+    assert check("INVTSC-WINDOWS", win(cpu_features=[{"name": "invtsc", "policy": "require"}])) == "finding"
+    assert check("INVTSC-WINDOWS", win(cpu_features=[{"name": "invtsc", "policy": "force"}])) == "finding"
+    assert check("INVTSC-WINDOWS", win(cpu_features=[{"name": "invtsc", "policy": "disable"}])) == "pass"
+    assert check("INVTSC-WINDOWS", win()) == "pass"
+    assert check("INVTSC-WINDOWS", win(os_family="linux", cpu_features=[{"name": "invtsc", "policy": "require"}])) == "pass"
+    assert check("INVTSC-WINDOWS", win(os_family="unknown", cpu_features=[{"name": "invtsc", "policy": "require"}])) == "na"

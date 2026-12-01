@@ -4,11 +4,25 @@ SUSE_WIN = "https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8
 KV_HW = "https://kubevirt.io/user-guide/compute/virtual_hardware/"
 KV_NET = "https://kubevirt.io/user-guide/network/interfaces_and_networks/"
 KV_CPU = "https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/"
+KV_MIG = "https://kubevirt.io/user-guide/compute/live_migration/"
+KV_DISK = "https://kubevirt.io/user-guide/storage/disks_and_volumes/"
+HV_MIG_NET = "https://docs.harvesterhci.io/v1.8/advanced/vm-migration-network"
+QEMU_HV = "https://www.qemu.org/docs/master/system/i386/hyperv.html"
+LIBVIRT_DISK = "https://libvirt.org/formatdomain.html#hard-drives-floppy-disks-cdroms"
+RH_INVTSC = "https://bugzilla.redhat.com/show_bug.cgi?id=2100054"
 
 RECOMMENDED_HYPERV = ("relaxed", "vapic", "spinlocks", "vpindex", "synic", "synictimer", "ipi", "runtime", "reset")
 RECOMMENDED_TIMERS = {"hpet": {"present": False}, "hyperv": {}, "pit": {"tickPolicy": "delay"},
                       "rtc": {"tickPolicy": "catchup"}}
 EMULATED_NICS = ("e1000", "e1000e", "rtl8139", "ne2k_pci", "pcnet")
+# writeback keeps guest writes in the host page cache until the guest flushes; unsafe ignores flushes
+# (not a KubeVirt value, checked in case a hook or an older API let it through).
+RISKY_CACHE = ("writeback", "unsafe")
+# report and ignore hand I/O errors to the guest or drop them; enospace does the same for every error
+# but a full host disk. KubeVirt's default (stop) pauses the VM until the storage path recovers.
+RISKY_ERROR_POLICY = ("ignore", "report", "enospace")
+WIN_RESERVED_MIN_GIB = 0.25  # 256 MiB
+WIN_RESERVED_ABOVE_GIB = 8
 
 
 def ok(detail=""):
@@ -91,6 +105,64 @@ def _large_vm(vm, cfg):
     return ok() if vm.dedicated_cpu else bad("%d vCPU / %g GiB without dedicated CPU placement" % (vm.vcpu, vm.memory_gib))
 
 
+
+def _windows_scope(vm):
+    """None when the VM is Windows (rule applies), else the Result for a VM out of scope."""
+    if vm.os_family == "unknown":
+        return na("OS unknown")
+    return None if vm.os_family == "windows" else ok()
+
+
+def _migration_single_stream(vm, cfg):
+    if vm.cpu_limit is None:
+        return ok()
+    if vm.memory_gib == 0:
+        return na("memory unknown")
+    if vm.memory_gib < cfg["large_vm_migration_memory_gib"]:
+        return ok()
+    return bad("%g GiB with a CPU limit of %g: single-stream migration" % (vm.memory_gib, vm.cpu_limit))
+
+
+def _win_reserved_memory(vm, cfg):
+    out = _windows_scope(vm)
+    if out:
+        return out
+    if vm.memory_gib == 0:
+        return na("memory unknown")
+    if vm.memory_gib <= WIN_RESERVED_ABOVE_GIB:
+        return ok()
+    if vm.reserved_memory_gib is None:
+        return na("reserved memory unknown")
+    if vm.reserved_memory_gib < WIN_RESERVED_MIN_GIB - 1e-9:
+        return bad("%g GiB guest memory, %.0f MiB reserved" % (vm.memory_gib, vm.reserved_memory_gib * 1024))
+    return ok()
+
+
+def _panic_device(vm, cfg):
+    out = _windows_scope(vm)
+    if out:
+        return out
+    return bad("panicDevices: hyperv") if "hyperv" in vm.panic_devices else ok()
+
+
+def _disk_cache_policy(vm, cfg):
+    wrong = []
+    for d in vm.disks:
+        if d.get("cache") in RISKY_CACHE:
+            wrong.append("%s cache=%s" % (d["name"], d["cache"]))
+        if d.get("error_policy") in RISKY_ERROR_POLICY:
+            wrong.append("%s errorPolicy=%s" % (d["name"], d["error_policy"]))
+    return bad(", ".join(wrong)) if wrong else ok()
+
+
+def _invtsc_windows(vm, cfg):
+    out = _windows_scope(vm)
+    if out:
+        return out
+    hit = [f for f in vm.cpu_features if f.get("name") == "invtsc" and f.get("policy") in ("require", "force")]
+    return bad("invtsc policy %s" % hit[0]["policy"]) if hit else ok()
+
+
 VM_RULES = [
     Rule("HW-EMULATED-NIC", "Emulated network card", "critical", "all VMs",
          "Emulated NICs (e1000, rtl8139) are single-queue, emulated in user space and much slower than virtio.",
@@ -128,6 +200,35 @@ VM_RULES = [
          "Large VMs share host CPUs with every other VM and can span host NUMA nodes.",
          "For latency-sensitive large VMs: enable the CPU manager on at least two nodes and set dedicatedCpuPlacement: true.",
          True, [KV_CPU], check=_large_vm),
+    Rule("MIGRATION-SINGLE-STREAM", "Large VM migrated over a single stream", "info",
+         "VMs with a CPU limit and 32 GiB or more",
+         "KubeVirt disables multi-threaded migration for a VM with a CPU limit (always set by Harvester); "
+         "a large VM that dirties memory quickly may not converge over one stream.",
+         "Use a dedicated vm-migration-network, allow auto-converge and size completionTimeoutPerGiB in the "
+         "kubevirt-migration setting; migrate busy VMs in quiet hours.",
+         False, [KV_MIG, HV_MIG_NET], check=_migration_single_stream),
+    Rule("WIN-RESERVED-MEMORY", "Windows VM above 8 GiB with less than 256 MiB reserved memory", "warning",
+         "Windows VMs above 8 GiB",
+         "The SUSE documentation warns that a Windows VM with more than 8 GiB and not enough reserved memory "
+         "can crash without warning; the reserved memory is the pod memory left to QEMU outside the guest.",
+         "Set 256 to 512 MiB of reserved memory on the VM (annotation harvesterhci.io/reservedMemory, "
+         "Advanced Options in the UI); guest memory becomes limits.memory minus that value.",
+         True, [SUSE_WIN], check=_win_reserved_memory),
+    Rule("PANIC-DEVICE", "Hyper-V panic device on a Windows VM", "warning", "Windows VMs",
+         "QEMU documents that the Hyper-V crash notification, with the default action, blocks crash dump "
+         "generation by Windows: a blue screen leaves no dump to analyse.",
+         "Remove the hyperv entry from spec.template.spec.domain.devices.panicDevices.",
+         True, [QEMU_HV], check=_panic_device),
+    Rule("DISK-CACHE-POLICY", "Disk cache or error policy deviating from the safe defaults", "warning", "all VMs",
+         "cache writeback (or unsafe) keeps acknowledged writes in the host page cache, lost if the host fails; "
+         "errorPolicy report, ignore or enospace passes storage errors to the guest (or drops them) instead of "
+         "pausing the VM until the path recovers, which risks file system damage.",
+         "Remove cache and errorPolicy from the disk to get KubeVirt's defaults (cache none, errorPolicy stop).",
+         True, [KV_DISK, LIBVIRT_DISK], check=_disk_cache_policy),
+    Rule("INVTSC-WINDOWS", "Invariant TSC required on a Windows VM", "warning", "Windows VMs",
+         "Red Hat states that KVM does not support Windows guests with invtsc; it also restricts live migration.",
+         "Remove the invtsc entry from spec.template.spec.domain.cpu.features.",
+         True, [RH_INVTSC], check=_invtsc_windows),
 ]
 
 RULES_BY_ID = {r.id: r for r in VM_RULES}

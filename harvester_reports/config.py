@@ -15,6 +15,8 @@ DEFAULTS = {
     "multiqueue_min_vcpu": 4,
     "large_vm_vcpu": 16,
     "large_vm_memory_gib": 128,
+    "large_vm_migration_memory_gib": 32,
+    "windows_min_grace_seconds": 3600,
     "node_vcpu_ratio_warn": 2.0,
     "node_memory_ratio_warn": 0.9,
     # latest known SUSE VMDP driver versions (name substring -> version)
