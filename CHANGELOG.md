@@ -29,6 +29,9 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   `CLUSTER-N1-HEADROOM`, `VMI-PAUSED-OR-ERROR`, `MIGRATION-FAILURE-HISTORY`,
   `UPGRADE-MIGRATION-FAILURE-POLICY` (info, warning when non-migratable VMs are running),
   `VMI-OUTDATED-LAUNCHER`, `VM-RESTART-REQUIRED`.
+- Windows and SQL Server rules: `WIN-MEMORY-HOTPLUG-NO-DRIVER` (VMDP has no virtio-mem driver;
+  critical when memory was hot-added), `WIN-SQL-SOCKET-LIMIT`, `WIN-SQL-64LP-NUMA`,
+  `WIN-TPM-NOT-PERSISTENT`, `WIN-LEFTOVER-DEVICES`.
 
 ### Changed
 

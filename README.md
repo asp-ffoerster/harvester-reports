@@ -171,9 +171,14 @@ needs a guest or VM restart.
 | `VMI-OUTDATED-LAUNCHER` | VM still running an outdated virt-launcher image | warning | [link](https://kubevirt.io/user-guide/cluster_admin/updating_and_deletion/) |
 | `VMI-PAUSED-OR-ERROR` | VM paused on I/O error or in an error state | critical | [link](https://kubevirt.io/user-guide/user_workloads/lifecycle/) |
 | `WIN-HYPERV` | Windows without the recommended Hyper-V enlightenments | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
+| `WIN-LEFTOVER-DEVICES` | Windows VM with leftover installation devices | info | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
+| `WIN-MEMORY-HOTPLUG-NO-DRIVER` | Windows VM open to memory hotplug without a guest driver | warning | [link](https://kubevirt.io/user-guide/compute/memory_hotplug/) |
 | `WIN-RESERVED-MEMORY` | Windows VM above 8 GiB with less than 256 MiB reserved memory | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
 | `WIN-SHUTDOWN-GRACE` | Windows VM shutdown grace period below the threshold | warning | [link](https://docs.harvesterhci.io/v1.8/advanced/index#default-vm-termination-grace-period-seconds) |
+| `WIN-SQL-64LP-NUMA` | Windows VM above 64 vCPU in a single NUMA node | critical | [link](https://kubevirt.io/user-guide/compute/numa/) |
+| `WIN-SQL-SOCKET-LIMIT` | Windows VM with more vCPU sockets than SQL Server Standard uses | warning | [link](https://learn.microsoft.com/en-us/sql/sql-server/compute-capacity-limits-by-edition-of-sql-server) |
 | `WIN-TIMERS` | Windows clock timers not as recommended | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
+| `WIN-TPM-NOT-PERSISTENT` | Windows Server 2022 / 11 or later without persistent TPM or Secure Boot | info | [link](https://learn.microsoft.com/en-us/windows-server/get-started/hardware-requirements) |
 | `WIN-VBS-NESTED` | Windows 11 / Server 2025 guest may run VBS nested | warning | [link](https://learn.microsoft.com/en-us/windows/security/identity-protection/credential-guard/) |
 
 This table is generated from `all_rules()` in `harvester_reports/rules/base.py`; the HTML report
@@ -212,6 +217,12 @@ Where some rules get their data:
   aggregate (it does not simulate per-VM placement).
 - `UPGRADE-MIGRATION-FAILURE-POLICY` reads `restoreVM` in the `upgrade-config` setting (default
   false) and becomes a warning when running VMs already report `LiveMigratable=False`.
+- `WIN-MEMORY-HOTPLUG-NO-DRIVER` reads the VMI memory status (`guestAtBoot`, `guestCurrent`,
+  `guestRequested`, the `HotMemoryChange` condition) and `maxGuest` from the VMI spec, else the VM
+  spec: hot-added memory is critical, a pending change a warning, `maxGuest` above the guest
+  memory info. `WIN-TPM-NOT-PERSISTENT` needs the Windows version (build 20348 or later, or the
+  name) and is not evaluable without it. `WIN-SQL-*` cannot see whether SQL Server is installed:
+  they flag Windows VMs whose topology would limit or block it.
 - Some findings carry a severity different from their rule's (for example one migration target
   is a warning under a critical rule): the finding severity is the one counted in the KPIs.
 

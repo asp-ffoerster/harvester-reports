@@ -27,6 +27,11 @@ def findings(cluster, rule_id):
     ("UPGRADE-MIGRATION-FAILURE-POLICY", {"settings/upgrade-config": "warning"}),
     ("VMI-OUTDATED-LAUNCHER", {"demo/linux-app": "warning"}),
     ("VM-RESTART-REQUIRED", {"demo/win-dc01": "info"}),
+    ("WIN-MEMORY-HOTPLUG-NO-DRIVER", {"demo/win-modern": "critical", "demo/win-dc01": "info"}),
+    ("WIN-SQL-SOCKET-LIMIT", {"demo/win-sql": "warning", "demo/win-legacy": "info"}),
+    ("WIN-SQL-64LP-NUMA", {"demo/win-sql": "critical"}),
+    ("WIN-TPM-NOT-PERSISTENT", {"demo/win-dc01": "info", "demo/win-modern": "info"}),
+    ("WIN-LEFTOVER-DEVICES", {"demo/win-sql": "info"}),
 ])
 def test_fixture_findings(cluster, rule_id, expected):
     assert findings(cluster, rule_id) == expected
