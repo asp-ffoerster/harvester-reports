@@ -189,7 +189,7 @@ needs a guest or VM restart.
 | `WIN-SQL-64LP-NUMA` | Windows VM above 64 vCPU in a single NUMA node | critical | [link](https://kubevirt.io/user-guide/compute/numa/) |
 | `WIN-SQL-SOCKET-LIMIT` | Windows VM with more vCPU sockets than SQL Server Standard uses | warning | [link](https://learn.microsoft.com/en-us/sql/sql-server/compute-capacity-limits-by-edition-of-sql-server) |
 | `WIN-TIMERS` | Windows clock timers not as recommended | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
-| `WIN-TPM-NOT-PERSISTENT` | Windows Server 2022 / 11 or later without persistent TPM or Secure Boot | info | [link](https://learn.microsoft.com/en-us/windows-server/get-started/hardware-requirements) |
+| `WIN-TPM-NOT-PERSISTENT` | Windows 11 / Server 2025 or later without persistent TPM or Secure Boot | info | [link](https://learn.microsoft.com/en-us/windows-server/get-started/hardware-requirements) |
 | `WIN-VBS-NESTED` | Windows 11 / Server 2025 guest may run VBS nested | warning | [link](https://learn.microsoft.com/en-us/windows/security/identity-protection/credential-guard/) |
 
 This table is generated from `all_rules()` in `harvester_reports/rules/base.py`; the HTML report
@@ -223,28 +223,35 @@ Where some rules get their data:
   past "migrate to node" request is ignored. The pod is matched to its VM by the VMI uid. A single-node cluster
   is out of scope (pass); without the launcher pod the VM is not evaluable.
 - `CPU-MODEL-NOT-PORTABLE` uses the VM's CPU model, else the `KubeVirt` `cpuModel`, else
-  `host-model`; host-model and host-passthrough are a warning, critical when the nodes report
-  different `host-model-cpu` or `cpu-feature` labels; a named model is critical when a node lacks
-  its `cpu-model` label.
+  `host-model`; host-model and host-passthrough are a warning, except the implicit host-model on a
+  homogeneous cluster (every Ready node reports the same `host-model-cpu` and `cpu-feature`
+  labels), which is only info (host-passthrough stays a warning there); critical when the nodes
+  report different `host-model-cpu` or `cpu-feature` labels, or when a named model is missing on a
+  node.
 - `CLUSTER-N1-HEADROOM` compares the guest memory and CPU requests (vCPU when no request) of the
   running VMs on the busiest node with the free allocatable resources of the other nodes, in
   aggregate (it does not simulate per-VM placement).
 - `UPGRADE-MIGRATION-FAILURE-POLICY` reads `restoreVM` in the `upgrade-config` setting (default
   false) and becomes a warning when running VMs already report `LiveMigratable=False`.
-- `WIN-MEMORY-HOTPLUG-NO-DRIVER` reads the VMI memory status (`guestAtBoot`, `guestCurrent`,
-  `guestRequested`, the `HotMemoryChange` condition) and `maxGuest` from the VMI spec, else the VM
-  spec: hot-added memory is critical, a pending change a warning, `maxGuest` above the guest
-  memory info. `WIN-TPM-NOT-PERSISTENT` needs the Windows version (build 20348 or later, or the
-  name) and is not evaluable without it. `WIN-SQL-*` cannot see whether SQL Server is installed:
-  they flag Windows VMs whose topology would limit or block it.
+- `WIN-MEMORY-HOTPLUG-NO-DRIVER` reads the VMI memory status (`guestAtBoot`, `guestCurrent`, the
+  `HotMemoryChange` condition) and `maxGuest` from the VMI spec, else the VM spec: memory actually
+  hot-added (`guestCurrent` above `guestAtBoot`) or a `HotMemoryChange` condition is critical;
+  merely being open to hotplug (`maxGuest` above the guest memory, true for almost every VM under
+  the LiveUpdate rollout) is not reported. `WIN-TPM-NOT-PERSISTENT` is scoped to Windows 11 /
+  Server 2025 and later (same detection as `WIN-VBS-NESTED`: build 22000 or later, or the name) and
+  is not evaluable without a build or a name. `WIN-SQL-*` cannot see whether SQL Server is
+  installed: they flag Windows VMs whose topology would limit or block it.
 - The storage rules follow each VM disk through its volume claim to the storage class and, for
   Longhorn, to the Longhorn volume (replica count, robustness); CD-ROMs are ignored.
   `BACKUP-COVERAGE` and `SNAPSHOT-ACCUMULATION` measure ages from the capture time (the time in
   the support bundle name, or the time of the live read) using Harvester `VirtualMachineBackup`
   objects; a bundle without the backup file but with other `harvesterhci.io` files means no
-  backup. Longhorn's own per-volume snapshot count is not read (it needs the Longhorn snapshot
-  objects), so `snapshot-max-count` is only cited. The Longhorn rule is not evaluable when the
-  Longhorn resources were not collected.
+  backup. Disks on a CSI driver other than Longhorn are reported once for the whole fleet (how
+  many VMs, which drivers), not per VM, under the target `fleet/external-storage`. Longhorn's own
+  per-volume snapshot count is not read (it needs the Longhorn snapshot objects), so
+  `snapshot-max-count` is only cited. A single replica on a single-node cluster is info, not
+  critical or warning: there is no second node to host another one. The Longhorn rule is not
+  evaluable when the Longhorn resources were not collected.
 - `CLUSTER-RESILIENCE-SETTINGS` treats an absent setting as Harvester's default
   (`vm-force-reset-policy` enabled, `auto-rotate-rke2-certs` disabled, no NTP server).
   `NODE-HYGIENE` reports cordoned or maintenance nodes, nodes with the KubeVirt

@@ -24,19 +24,23 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   a boolean, its value (which may hold credentials) is never kept.
 
 - Migration and availability rules: `VM-NOT-MIGRATABLE`, `VM-MIGRATION-TARGETS` (critical with no
-  other node able to host the VM, warning with one), `CPU-MODEL-NOT-PORTABLE` (warning, critical
-  when node CPU labels differ or a named model is missing on a node), `EVICTION-STRATEGY-NONE`,
-  `CLUSTER-N1-HEADROOM`, `VMI-PAUSED-OR-ERROR`, `MIGRATION-FAILURE-HISTORY`,
-  `UPGRADE-MIGRATION-FAILURE-POLICY` (info, warning when non-migratable VMs are running),
-  `VMI-OUTDATED-LAUNCHER`, `VM-RESTART-REQUIRED`.
+  other node able to host the VM, warning with one), `CPU-MODEL-NOT-PORTABLE` (warning, info for
+  the implicit host-model on a homogeneous cluster, critical when node CPU labels differ or a
+  named model is missing on a node), `EVICTION-STRATEGY-NONE`, `CLUSTER-N1-HEADROOM`,
+  `VMI-PAUSED-OR-ERROR`, `MIGRATION-FAILURE-HISTORY`, `UPGRADE-MIGRATION-FAILURE-POLICY` (info,
+  warning when non-migratable VMs are running), `VMI-OUTDATED-LAUNCHER`, `VM-RESTART-REQUIRED`.
 - Windows and SQL Server rules: `WIN-MEMORY-HOTPLUG-NO-DRIVER` (VMDP has no virtio-mem driver;
-  critical when memory was hot-added), `WIN-SQL-SOCKET-LIMIT`, `WIN-SQL-64LP-NUMA`,
-  `WIN-TPM-NOT-PERSISTENT`, `WIN-LEFTOVER-DEVICES`.
+  critical when memory was actually hot-added or a `HotMemoryChange` condition is reported; merely
+  being open to hotplug is not reported), `WIN-SQL-SOCKET-LIMIT`, `WIN-SQL-64LP-NUMA`,
+  `WIN-TPM-NOT-PERSISTENT` (Windows 11 / Server 2025 and later only), `WIN-LEFTOVER-DEVICES`
+  (install ISO and VMDP container disk CD-ROMs; the default USB tablet input device is not
+  flagged).
 - Storage, backup and Longhorn rules: `BACKUP-COVERAGE` (backup target, recent ready backup of
-  Longhorn disks, non-Longhorn disks, `csi-driver-config` entries), `SNAPSHOT-ACCUMULATION`,
-  `LONGHORN-REDUNDANCY` (single replica, critical for the root disk; degraded or faulted volumes;
-  Longhorn settings), `NO-STORAGE-NETWORK`, `DISK-FILESYSTEM-MODE`. New thresholds
-  `backup_max_age_days` (7), `snapshot_max_age_days` (30), `snapshot_max_count` (10) and
+  Longhorn disks, one fleet-level finding for disks on another CSI driver, `csi-driver-config`
+  entries), `SNAPSHOT-ACCUMULATION`, `LONGHORN-REDUNDANCY` (single replica, critical for the root
+  disk except on a single-node cluster where it is info; degraded or faulted volumes; Longhorn
+  settings), `NO-STORAGE-NETWORK`, `DISK-FILESYSTEM-MODE`. New thresholds `backup_max_age_days`
+  (7), `snapshot_max_age_days` (30), `snapshot_max_count` (10) and
   `longhorn_min_available_percentage` (10).
 - Network and cluster rules: `NET-MTU-CONSISTENCY`, `RUNSTRATEGY-HA-GAP`,
   `CLUSTER-RESILIENCE-SETTINGS` (force reset policy, RKE2 certificate rotation, NTP servers),
@@ -46,6 +50,9 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 
 - Bundle loading strips `metadata.managedFields` before parsing and scans the pod files as text,
   so a large bundle loads faster than in 0.3.0 despite the extra kinds.
+- Tuned after a run on a real production bundle: `CPU-MODEL-NOT-PORTABLE`, `WIN-LEFTOVER-DEVICES`,
+  `WIN-MEMORY-HOTPLUG-NO-DRIVER`, `WIN-TPM-NOT-PERSISTENT`, `LONGHORN-REDUNDANCY` and
+  `BACKUP-COVERAGE` as described above, to cut noise that applied to nearly every VM.
 
 ## [0.3.0] - 2026-12-01
 
