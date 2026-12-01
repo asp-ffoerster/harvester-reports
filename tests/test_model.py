@@ -288,6 +288,36 @@ def test_additional_guest_memory_overhead_ratio():
     assert c.additional_guest_memory_overhead_ratio is None
 
 
+def _windows_16gib_vm(reserved_annotation_mib):
+    return {"metadata": {"namespace": "ns", "name": "w", "labels": {"harvesterhci.io/os": "windows"},
+                        "annotations": {"harvesterhci.io/reservedMemory": "%dMi" % reserved_annotation_mib}},
+            "spec": {"template": {"spec": {"domain": {
+                "memory": {"guest": "16Gi"},
+                "resources": {"limits": {"memory": "%dMi" % (16384 + reserved_annotation_mib)}}}}}}}
+
+
+def test_win_reserved_memory_na_when_settings_kind_was_never_collected():
+    from harvester_reports.rules.fleet_rules import FLEET_BY_ID
+
+    snap = Snapshot(source="test")
+    snap.add("VirtualMachine", [_windows_16gib_vm(0)])
+    vms, cluster = build_model(snap, DEFAULTS)
+    findings, counts = FLEET_BY_ID["WIN-RESERVED-MEMORY"].check_fleet(vms, cluster, DEFAULTS)
+    assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 1}
+
+
+def test_win_reserved_memory_finding_when_the_ratio_setting_is_explicitly_zero():
+    from harvester_reports.rules.fleet_rules import FLEET_BY_ID
+
+    snap = Snapshot(source="test")
+    snap.add("VirtualMachine", [_windows_16gib_vm(0)])
+    snap.add("Setting", [{"metadata": {"name": "additional-guest-memory-overhead-ratio"}, "value": "0"}])
+    vms, cluster = build_model(snap, DEFAULTS)
+    findings, counts = FLEET_BY_ID["WIN-RESERVED-MEMORY"].check_fleet(vms, cluster, DEFAULTS)
+    assert counts == {"pass": 0, "finding": 1, "na": 0}
+    assert findings[0].target == "ns/w" and "0 MiB reserved" in findings[0].detail
+
+
 def test_settings_read_true_even_when_the_setting_list_is_empty():
     # the "Setting" kind was collected (an empty list is still a collected kind), just with no
     # object for this particular setting: distinct from the kind never having been read at all.

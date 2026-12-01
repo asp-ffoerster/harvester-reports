@@ -164,17 +164,20 @@ Where some rules get their data:
   means Windows 11 or Server 2025; the build wins over the name, which the agent can report as
   "Windows 10" on Windows 11). A VM without a CPU model uses the `cpuModel` of the `KubeVirt`
   object, `host-model` when unset.
-- `WIN-SHUTDOWN-GRACE` reads `terminationGracePeriodSeconds` from the VM. Harvester's VM webhook
-  copies the `default-vm-termination-grace-period-seconds` setting (120 s by default) into a VM
-  created or updated without one, so the setting is only the fallback for a VM that has none; it
-  does not touch an existing VM, which needs the field set in its spec (or an update) to pick up
-  a new default.
+- `WIN-SHUTDOWN-GRACE` prefers `terminationGracePeriodSeconds` from the running VMI (the value
+  actually in effect), then from the VM spec, then KubeVirt's own default (180 s); the Harvester
+  `default-vm-termination-grace-period-seconds` setting (120 s by default) is only copied into a
+  VM created or updated without one, so it never retroactively changes an existing VM and is only
+  reported in the finding detail, not used to decide pass/fail.
 - `WIN-RESERVED-MEMORY` computes the reserved memory as `limits.memory` minus guest memory (the
   webhook sets guest memory to the limit minus the `harvesterhci.io/reservedMemory` annotation;
   without it, minus 100 MiB); the annotation is used only when the guest memory is not in the
-  spec. When the `additional-guest-memory-overhead-ratio` setting is set above 0, it adds the
-  same overhead to every VM's virt-launcher pod, so the rule passes without checking the reserved
-  memory.
+  spec. The `additional-guest-memory-overhead-ratio` setting multiplies KubeVirt's own computed
+  memory overhead rather than adding a fixed amount; above 0 (Harvester's own default is 1.5 since
+  1.4) it covers the same risk and the rule passes without checking the reserved memory, so on a
+  current cluster this rule mainly matters when the setting has been set to 0 or on an older
+  Harvester version. Not evaluable when the `Setting` kind was not read at all (distinct from the
+  setting being read and simply absent or 0, which still runs the per-VM check above).
 
 ## Library API
 

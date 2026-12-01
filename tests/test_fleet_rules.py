@@ -162,22 +162,58 @@ def test_vbs_nested_na_when_the_os_version_or_os_is_unknown():
     assert counts == {"pass": 1, "finding": 0, "na": 2}
 
 
+def test_vbs_nested_mixed_policies_need_both_extensions_safe():
+    # Hiding only one extension does not protect a VM that could run on either vendor's hosts.
+    only_vmx_hidden = vm("a", cpu_features=[{"name": "vmx", "policy": "disable"},
+                                            {"name": "svm", "policy": "require"}], **W25)
+    both_hidden = vm("b", cpu_features=[{"name": "vmx", "policy": "disable"},
+                                        {"name": "svm", "policy": "forbid"}], **W25)
+    # svm merely "optional" (not forced) does not defeat the protection from vmx being hidden.
+    vmx_hidden_svm_optional = vm("c", cpu_features=[{"name": "vmx", "policy": "disable"},
+                                                    {"name": "svm", "policy": "optional"}], **W25)
+    targets, counts = statuses("WIN-VBS-NESTED", [only_vmx_hidden, both_hidden, vmx_hidden_svm_optional], KV_READ)
+    assert targets == ["ns/a"] and counts == {"pass": 2, "finding": 1, "na": 0}
+
+
 def test_dc_restore_rollback_lists_dc_candidates():
+    # "app" is not a DC candidate: out of scope for this rule, counted as pass like the other
+    # per-VM fleet rules (not na -- a fleet with zero DC candidates is still fully evaluated).
     vms = [vm("corp-dc01", is_dc=True, dc_candidate=True), vm("dc02", os_family="unknown", dc_candidate=True), vm("app")]
     targets, counts = statuses("DC-RESTORE-ROLLBACK", vms)
-    assert targets == ["ns/corp-dc01", "ns/dc02"] and counts == {"pass": 0, "finding": 2, "na": 0}
-    assert statuses("DC-RESTORE-ROLLBACK", [vm("app")])[1] == {"pass": 0, "finding": 0, "na": 1}
+    assert targets == ["ns/corp-dc01", "ns/dc02"] and counts == {"pass": 1, "finding": 2, "na": 0}
+    assert statuses("DC-RESTORE-ROLLBACK", [vm("app")])[1] == {"pass": 1, "finding": 0, "na": 0}
 
 
-def test_shutdown_grace_uses_the_vm_value_then_the_setting():
+def test_shutdown_grace_uses_the_vm_value_then_kubevirts_default():
     vms = [vm("a", termination_grace_seconds=120), vm("b", termination_grace_seconds=3600), vm("c"),
            vm("d", os_family="linux", termination_grace_seconds=30)]
+    # "c" has nothing in its spec and no VMI value: KubeVirt's own default (180 s) applies and is
+    # below the threshold, regardless of whether the cluster setting is known.
     targets, counts = statuses("WIN-SHUTDOWN-GRACE", vms, ClusterFacts(default_grace_seconds=120))
     assert targets == ["ns/a", "ns/c"] and counts == {"pass": 2, "finding": 2, "na": 0}
     targets, counts = statuses("WIN-SHUTDOWN-GRACE", vms, ClusterFacts())
-    assert targets == ["ns/a"] and counts == {"pass": 2, "finding": 1, "na": 1}
+    assert targets == ["ns/a", "ns/c"] and counts == {"pass": 2, "finding": 2, "na": 0}
     cfg = dict(DEFAULTS, windows_min_grace_seconds=60)
     assert statuses("WIN-SHUTDOWN-GRACE", vms, ClusterFacts(default_grace_seconds=120), cfg)[0] == []
+
+
+def test_shutdown_grace_prefers_the_running_vmi_value_over_the_vm_spec():
+    running = vm("a", running=True, termination_grace_seconds=3600, vmi_termination_grace_seconds=60)
+    stopped = vm("b", running=False, termination_grace_seconds=3600, vmi_termination_grace_seconds=60)
+    targets, counts = statuses("WIN-SHUTDOWN-GRACE", [running, stopped])
+    # running: the VMI's 60 s (what is actually in effect) wins over the VM spec's 3600 s and is a
+    # finding; stopped: there is no running VMI, the VM spec's 3600 s applies and passes.
+    assert targets == ["ns/a"] and counts == {"pass": 1, "finding": 1, "na": 0}
+
+
+def test_shutdown_grace_cluster_setting_is_informational_only():
+    none_set = vm("a", termination_grace_seconds=None, vmi_termination_grace_seconds=None)
+    # a huge cluster setting does not change the outcome: it is never used to decide.
+    assert statuses("WIN-SHUTDOWN-GRACE", [none_set], ClusterFacts(default_grace_seconds=99999))[0] == ["ns/a"]
+    findings, _ = FLEET_BY_ID["WIN-SHUTDOWN-GRACE"].check_fleet(
+        [none_set], ClusterFacts(default_grace_seconds=120), DEFAULTS)
+    assert "180 s (KubeVirt default)" in findings[0].detail
+    assert "default-vm-termination-grace-period-seconds=120" in findings[0].detail
 
 
 def test_shutdown_grace_unknown_os_is_na():
@@ -190,8 +226,26 @@ def test_win_reserved_memory_uses_reserved_memory_then_the_overhead_ratio():
            vm("e", os_family="linux", memory_gib=16, reserved_memory_gib=0.1),
            vm("f", os_family="unknown", memory_gib=16, reserved_memory_gib=0.1),
            vm("g", memory_gib=0.0, reserved_memory_gib=0.1)]
-    targets, counts = statuses("WIN-RESERVED-MEMORY", vms)
+    # Settings were read (the ratio setting is simply absent here): the per-VM fallback applies.
+    targets, counts = statuses("WIN-RESERVED-MEMORY", vms, ClusterFacts(settings_read=True))
     assert targets == ["ns/a"] and counts == {"pass": 3, "finding": 1, "na": 3}
+
+
+def test_win_reserved_memory_settings_never_read_is_na():
+    # Settings were never collected at all: the rule cannot tell whether the overhead ratio covers
+    # the VM, so it is not evaluable rather than silently falling back to the per-VM check.
+    low = vm("a", memory_gib=16, reserved_memory_gib=0.0)
+    targets, counts = statuses("WIN-RESERVED-MEMORY", [low], ClusterFacts())
+    assert targets == [] and counts == {"pass": 0, "finding": 0, "na": 1}
+    findings, _ = FLEET_BY_ID["WIN-RESERVED-MEMORY"].check_fleet([low], ClusterFacts(), DEFAULTS)
+    assert findings == []
+
+
+def test_win_reserved_memory_ratio_explicitly_zero_is_a_finding_for_a_16gib_vm_with_no_reserve():
+    vm0 = vm("a", memory_gib=16, reserved_memory_gib=0.0)
+    targets, counts = statuses("WIN-RESERVED-MEMORY", [vm0], ClusterFacts(settings_read=True,
+                                                                           additional_guest_memory_overhead_ratio=0.0))
+    assert targets == ["ns/a"] and counts == {"pass": 0, "finding": 1, "na": 0}
 
 
 def test_win_reserved_memory_covered_by_the_overhead_ratio_setting():
@@ -204,10 +258,11 @@ def test_win_reserved_memory_covered_by_the_overhead_ratio_setting():
     assert findings == []
 
 
-def test_win_reserved_memory_ratio_absent_or_zero_keeps_todays_logic():
+def test_win_reserved_memory_ratio_absent_or_zero_keeps_the_per_vm_logic_when_settings_were_read():
     low = vm("a", memory_gib=16, reserved_memory_gib=0.1)
-    assert statuses("WIN-RESERVED-MEMORY", [low], ClusterFacts())[0] == ["ns/a"]
-    assert statuses("WIN-RESERVED-MEMORY", [low], ClusterFacts(additional_guest_memory_overhead_ratio=0.0))[0] == ["ns/a"]
+    assert statuses("WIN-RESERVED-MEMORY", [low], ClusterFacts(settings_read=True))[0] == ["ns/a"]
+    assert statuses("WIN-RESERVED-MEMORY", [low],
+                    ClusterFacts(settings_read=True, additional_guest_memory_overhead_ratio=0.0))[0] == ["ns/a"]
 
 
 def test_migration_network():

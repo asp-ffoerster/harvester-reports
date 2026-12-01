@@ -24,6 +24,11 @@ HOST_MODELS = ("host-model", "host-passthrough")
 FIRST_VBS_DEFAULT_BUILD = 22000  # Windows 11 and Windows Server 2025 (26100); Server 2022 is 20348
 WIN_RESERVED_MIN_GIB = 0.25  # 256 MiB
 WIN_RESERVED_ABOVE_GIB = 8
+# KubeVirt's own default when neither the VM nor the running VMI carries a value; the Harvester
+# default-vm-termination-grace-period-seconds setting is a different thing (see WIN-SHUTDOWN-GRACE).
+KUBEVIRT_DEFAULT_GRACE_SECONDS = 180
+HIDDEN_POLICIES = ("disable", "forbid")
+FORCED_POLICIES = ("require", "force")
 
 
 def _counts(p=0, f=0, n=0):
@@ -165,6 +170,17 @@ def _vbs_default_windows(vm):
     return bool(re.search(r"2025|Windows 11", vm.os_name)) or vm.os_version_id in ("2025", "11")
 
 
+def _extensions_safe(policies):
+    """A VM protects itself against nested VBS only if every virtualization extension relevant to
+    the host it could run on is hidden: in a mixed Intel/AMD cluster, disabling only vmx (say,
+    because the VM happens to run on an Intel host today) still exposes svm on an AMD host. So one
+    of vmx/svm must be explicitly disabled/forbidden, and the other must not be forced on the guest
+    (require/force); "optional" on the other extension is fine, it is not guaranteed to be present."""
+    vmx, svm = policies.get("vmx"), policies.get("svm")
+    return ((vmx in HIDDEN_POLICIES and svm not in FORCED_POLICIES)
+            or (svm in HIDDEN_POLICIES and vmx not in FORCED_POLICIES))
+
+
 def _vbs_nested(vms, cluster, cfg):
     def check(vm):
         out = _windows_out_of_scope(vm)
@@ -181,7 +197,7 @@ def _vbs_nested(vms, cluster, cfg):
                 return ("na", "CPU model unknown")
             model = cluster.default_cpu_model or "host-model"
         policies = {f.get("name"): f.get("policy") for f in vm.cpu_features if f.get("name") in VIRT_EXTENSIONS}
-        if any(p in ("disable", "forbid") for p in policies.values()):
+        if _extensions_safe(policies):
             return ("pass", "")
         if model in HOST_MODELS or any(p in ("require", "force", "optional") for p in policies.values()):
             return ("finding", "%s, CPU model %s exposes virtualization extensions" % (vm.os_name or "Windows", model))
@@ -190,10 +206,12 @@ def _vbs_nested(vms, cluster, cfg):
 
 
 def _dc_restore(vms, cluster, cfg):
-    findings = [Finding("DC-RESTORE-ROLLBACK", "info", "%s/%s" % vm.key,
-                        "domain controller" if vm.is_dc else "name matches a domain controller pattern, OS unknown")
-                for vm in vms if vm.dc_candidate]
-    return findings, _counts(f=len(findings), n=0 if findings else 1)
+    def check(vm):
+        if not vm.dc_candidate:
+            return ("pass", "")
+        detail = "domain controller" if vm.is_dc else "name matches a domain controller pattern, OS unknown"
+        return ("finding", detail)
+    return _per_vm("DC-RESTORE-ROLLBACK", "info", vms, check)
 
 
 def _shutdown_grace(vms, cluster, cfg):
@@ -201,15 +219,20 @@ def _shutdown_grace(vms, cluster, cfg):
         out = _windows_out_of_scope(vm)
         if out:
             return out
-        if vm.termination_grace_seconds is not None:
+        # The VMI spec is what is actually in effect for a running VM; the VM spec only takes
+        # effect at the next create/update, and the Harvester setting only reaches a VM through
+        # that same create/update (it is reported in the detail text, never used to decide).
+        if vm.running and vm.vmi_termination_grace_seconds is not None:
+            value, origin = vm.vmi_termination_grace_seconds, "VMI spec"
+        elif vm.termination_grace_seconds is not None:
             value, origin = vm.termination_grace_seconds, "VM spec"
-        elif cluster.default_grace_seconds is not None:
-            value, origin = cluster.default_grace_seconds, "default-vm-termination-grace-period-seconds"
         else:
-            return ("na", "grace period unknown")
-        if value < cfg["windows_min_grace_seconds"]:
-            return ("finding", "%d s (%s)" % (value, origin))
-        return ("pass", "")
+            value, origin = KUBEVIRT_DEFAULT_GRACE_SECONDS, "KubeVirt default"
+        if value >= cfg["windows_min_grace_seconds"]:
+            return ("pass", "")
+        setting = cluster.default_grace_seconds
+        info = ("; default-vm-termination-grace-period-seconds=%d" % setting) if setting is not None else ""
+        return ("finding", "%d s (%s)%s" % (value, origin, info))
     return _per_vm("WIN-SHUTDOWN-GRACE", "warning", vms, check)
 
 
@@ -225,6 +248,8 @@ def _win_reserved_memory(vms, cluster, cfg):
         ratio = cluster.additional_guest_memory_overhead_ratio
         if ratio:
             return ("pass", "covered by additional-guest-memory-overhead-ratio=%g" % ratio)
+        if not cluster.settings_read:
+            return ("na", "overhead ratio setting not read")
         if vm.reserved_memory_gib is None:
             return ("na", "reserved memory unknown")
         if vm.reserved_memory_gib < WIN_RESERVED_MIN_GIB - 1e-9:
@@ -269,12 +294,14 @@ FLEET_RULES = [
          False, [], check_fleet=_overcommit),
     Rule("WIN-VBS-NESTED", "Windows 11 / Server 2025 guest may run VBS nested", "warning",
          "Windows 11 and Windows Server 2025 VMs",
-         "Credential Guard is on by default on domain-joined Windows Server 2025 (and Windows 11), which starts "
-         "virtualization-based security: when the vCPU exposes VMX/SVM, Windows runs under its own hypervisor "
-         "nested in KVM, and HVCI without MBEC support falls back to a slow mode.",
+         "Credential Guard is on by default on a domain-joined, non-domain-controller Windows Server 2025 (and "
+         "Windows 11) member, which starts virtualization-based security: when the vCPU exposes VMX/SVM, Windows "
+         "runs under its own hypervisor nested in KVM, and HVCI without MBEC support falls back to a slow mode. "
+         "A domain controller may still be flagged (Microsoft's default for DCs is not the same as for members).",
          "In the guest, check Win32_DeviceGuard (VirtualizationBasedSecurityStatus 2 = running). If VBS is not "
-         "required, disable it by Group Policy, or hide the extension: "
-         "spec.template.spec.domain.cpu.features: [{name: vmx, policy: disable}] (svm on AMD hosts).",
+         "required, disable it by Group Policy, or hide the extension on both vendors (a VM can migrate to either "
+         "host in a mixed Intel/AMD cluster): spec.template.spec.domain.cpu.features: [{name: vmx, policy: "
+         "disable}, {name: svm, policy: disable}].",
          True, [MS_CG, MS_HVCI, KV_HW], check_fleet=_vbs_nested),
     Rule("DC-RESTORE-ROLLBACK", "Domain controller restored from a VM snapshot or backup rolls back AD", "info",
          "domain controllers",
@@ -285,18 +312,22 @@ FLEET_RULES = [
          False, [MS_VDC, MS_USN, KV_RESTORE], check_fleet=_dc_restore),
     Rule("WIN-SHUTDOWN-GRACE", "Windows VM shutdown grace period below the threshold", "warning", "Windows VMs",
          "When the grace period expires the VM is powered off; Windows installing updates at shutdown can take "
-         "longer than Harvester's default of 120 s. The upstream KubeVirt Windows preference uses 3600 s.",
-         "Set spec.template.spec.terminationGracePeriodSeconds: 3600 on Windows VMs; the Harvester setting "
-         "default-vm-termination-grace-period-seconds only applies to a VM created or updated after the setting "
-         "is changed, so an existing VM needs terminationGracePeriodSeconds set in its spec (or an update).",
+         "longer than KubeVirt's default of %d s. The upstream KubeVirt Windows preference uses 3600 s. The value "
+         "in effect for a running VM is the one copied into its VMI at start time, not the current VM spec or the "
+         "Harvester default-vm-termination-grace-period-seconds setting: that setting only reaches a VM through "
+         "its next create or update." % KUBEVIRT_DEFAULT_GRACE_SECONDS,
+         "Set spec.template.spec.terminationGracePeriodSeconds: 3600 on Windows VMs and restart them (or update "
+         "them) to apply it; changing the Harvester setting alone does not touch an existing VM.",
          True, [HV_SETTINGS_GRACE, KV_WIN_PREF], check_fleet=_shutdown_grace),
     Rule("WIN-RESERVED-MEMORY", "Windows VM above 8 GiB with less than 256 MiB reserved memory", "warning",
          "Windows VMs above 8 GiB",
          "The SUSE documentation warns that a Windows VM with more than 8 GiB and not enough reserved memory "
          "can crash without warning; the reserved memory is the pod memory left to QEMU outside the guest.",
          "Set 256 to 512 MiB of reserved memory on the VM (annotation harvesterhci.io/reservedMemory, "
-         "Advanced Options in the UI); guest memory becomes limits.memory minus that value. Not needed when the "
-         "additional-guest-memory-overhead-ratio setting is in use: it adds the same memory overhead to every VM.",
+         "Advanced Options in the UI); guest memory becomes limits.memory minus that value. Not needed when "
+         "additional-guest-memory-overhead-ratio is above 0: it multiplies KubeVirt's own computed memory "
+         "overhead (Harvester's default is 1.5 since 1.4), it does not add a fixed amount, and on a current "
+         "cluster this rule mainly matters when that setting has been set to 0 or on an older Harvester version.",
          True, [SUSE_WIN, HV_SETTINGS_OVERHEAD], check_fleet=_win_reserved_memory),
     Rule("MIGRATION-NETWORK", "No dedicated VM migration network", "info", "cluster",
          "Without vm-migration-network, live migrations run on the management network shared with the control "

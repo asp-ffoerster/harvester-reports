@@ -314,7 +314,7 @@ def test_fixture_exercises_every_0_3_0_rule():
         targets.setdefault(f.rule_id, []).append(f.target)
     assert c.counts["WIN-VBS-NESTED"] == {"pass": 2, "finding": 1, "na": 1}
     assert targets["WIN-VBS-NESTED"] == ["demo/win-modern"]
-    assert c.counts["DC-RESTORE-ROLLBACK"] == {"pass": 0, "finding": 1, "na": 0}
+    assert c.counts["DC-RESTORE-ROLLBACK"] == {"pass": 3, "finding": 1, "na": 0}
     assert targets["DC-RESTORE-ROLLBACK"] == ["demo/win-dc01"]
     assert c.counts["WIN-SHUTDOWN-GRACE"] == {"pass": 1, "finding": 3, "na": 0}
     assert c.counts["MIGRATION-SINGLE-STREAM"] == {"pass": 2, "finding": 2, "na": 0}

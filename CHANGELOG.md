@@ -12,17 +12,20 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 
 - `WIN-VBS-NESTED`: Windows 11 / Server 2025 guests whose CPU exposes VMX/SVM may run
   virtualization-based security nested (version from the guest build number).
-- `DC-RESTORE-ROLLBACK`: advisory per domain controller, KubeVirt exposes no VM-Generation ID.
-- `WIN-SHUTDOWN-GRACE`: Windows VMs whose grace period (VM spec, else the Harvester
-  `default-vm-termination-grace-period-seconds` setting) is below `windows_min_grace_seconds`
-  (default 3600).
+- `DC-RESTORE-ROLLBACK`: advisory per domain controller, KubeVirt exposes no VM-Generation ID; a
+  fleet with no domain controller candidate is in scope (pass), not not-evaluable.
+- `WIN-SHUTDOWN-GRACE`: Windows VMs whose grace period (the running VMI spec, else the VM spec,
+  else KubeVirt's own default of 180 s) is below `windows_min_grace_seconds` (default 3600); the
+  Harvester `default-vm-termination-grace-period-seconds` setting is reported in the detail text
+  only, since it never retroactively changes an existing VM.
 - `MIGRATION-SINGLE-STREAM`: VMs with a CPU limit and at least `large_vm_migration_memory_gib`
   (default 32) of memory migrate over a single stream.
 - `MIGRATION-NETWORK`: the `vm-migration-network` setting is empty.
 - `WIN-RESERVED-MEMORY`: Windows VMs above 8 GiB with less than 256 MiB reserved memory
   (limits.memory minus guest memory, else the `harvesterhci.io/reservedMemory` annotation);
   passes without that check when the Harvester `additional-guest-memory-overhead-ratio` setting
-  is above 0, which covers the same risk.
+  is above 0 (it multiplies KubeVirt's computed memory overhead, Harvester's own default is 1.5
+  since 1.4), which covers the same risk; not evaluable when the `Setting` kind was not read.
 - `PANIC-DEVICE`: Hyper-V panic device on a Windows VM.
 - `DISK-CACHE-POLICY`: disk `cache` writeback/unsafe or `errorPolicy` report/ignore/enospace.
 - `INVTSC-WINDOWS`: `invtsc` required or forced on a Windows VM.
