@@ -1,4 +1,6 @@
 """Reference URLs and small helpers shared by vm_rules and fleet_rules."""
+import datetime
+import re
 
 SUSE_WIN = "https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html"
 KV_HW = "https://kubevirt.io/user-guide/compute/virtual_hardware/"
@@ -53,3 +55,16 @@ def parse_json(value):
         return json.loads(value) if value else None
     except ValueError:
         return None
+
+
+def parse_time(value):
+    """ISO 8601 UTC ("...Z", optional fraction) to an aware datetime, None when unreadable."""
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", str(value or ""))
+    if not m:
+        return None
+    return datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+
+
+def reference_time(cluster):
+    """The capture time of the data (bundle name or live read), else now: ages are measured from it."""
+    return parse_time(cluster.collected_at) or datetime.datetime.now(datetime.timezone.utc)

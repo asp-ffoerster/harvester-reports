@@ -23,7 +23,9 @@ def findings(cluster, rule_id):
     ("EVICTION-STRATEGY-NONE", {"demo/win-legacy": "warning"}),
     ("CLUSTER-N1-HEADROOM", {"node-a": "warning"}),
     ("VMI-PAUSED-OR-ERROR", {"demo/win-legacy": "critical"}),
-    ("MIGRATION-FAILURE-HISTORY", {"demo/linux-app": "warning"}),
+    # linux-app's 2 failed VMIMs and its VMI's own migrationState carry no timestamp in this fixture
+    # (a real cluster always sets creationTimestamp): na, not a finding, since the age cannot be told.
+    ("MIGRATION-FAILURE-HISTORY", {}),
     ("UPGRADE-MIGRATION-FAILURE-POLICY", {"settings/upgrade-config": "warning"}),
     ("VMI-OUTDATED-LAUNCHER", {"demo/linux-app": "warning"}),
     ("VM-RESTART-REQUIRED", {"demo/win-dc01": "info"}),
@@ -69,5 +71,8 @@ def test_fixture_exercises_every_0_4_0_rule(cluster):
     from harvester_reports.rules.windows_rules import WINDOWS_RULES
     new = AVAILABILITY_RULES + WINDOWS_RULES + STORAGE_RULES + CLUSTER_RULES
     assert len(new) == 24
+    # MIGRATION-FAILURE-HISTORY: this fixture's failed migrations carry no timestamp (unlike a real
+    # cluster), which demonstrates the na-when-unknown-age behaviour instead of a finding.
     for rule in new:
-        assert cluster.counts[rule.id]["finding"] >= 1, rule.id
+        key = "na" if rule.id == "MIGRATION-FAILURE-HISTORY" else "finding"
+        assert cluster.counts[rule.id][key] >= 1, rule.id

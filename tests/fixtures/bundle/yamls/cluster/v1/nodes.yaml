@@ -8,6 +8,7 @@ items:
       kubevirt.io/schedulable: "true"
       cpu-model.node.kubevirt.io/Skylake-Server: "true"
       host-model-cpu.node.kubevirt.io/Skylake-Server: "true"
+      cpu-model-migration.node.kubevirt.io/Skylake-Server: "true"
   status:
     capacity: {cpu: "16", memory: 64Gi}
     allocatable: {cpu: "16", memory: 62Gi}
@@ -22,6 +23,7 @@ items:
       network.harvesterhci.io/vmnet: "true"
       cpu-model.node.kubevirt.io/Skylake-Server: "true"
       host-model-cpu.node.kubevirt.io/Skylake-Server: "true"
+      cpu-model-migration.node.kubevirt.io/Skylake-Server: "true"
   status:
     capacity: {cpu: "16", memory: 64Gi}
     allocatable: {cpu: "16", memory: 62Gi}
@@ -37,6 +39,9 @@ items:
       cpu-model.node.kubevirt.io/Skylake-Server: "true"
       cpu-model.node.kubevirt.io/Cascadelake-Server: "true"
       host-model-cpu.node.kubevirt.io/Cascadelake-Server: "true"
+      # Cascadelake is a superset of Skylake: this node can also host a migrated host-model VM
+      # that was running as Skylake-Server elsewhere (the real node-labeller computes this).
+      cpu-model-migration.node.kubevirt.io/Skylake-Server: "true"
   status:
     capacity: {cpu: "16", memory: 32Gi}
     allocatable: {cpu: "16", memory: 30Gi}

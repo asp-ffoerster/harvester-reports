@@ -22,6 +22,7 @@ DEFAULTS = {
     # latest known SUSE VMDP driver versions (name substring -> version)
     "vmdp_latest": {"SUSE Network Driver": "2.6.1.51", "SUSE Block Driver": "2.6.0.24"},
     "backup_max_age_days": 7,
+    "migration_failure_max_age_days": 7,
     "snapshot_max_age_days": 30,
     "snapshot_max_count": 10,
     "longhorn_min_available_percentage": 10,

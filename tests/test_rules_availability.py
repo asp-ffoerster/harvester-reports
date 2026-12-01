@@ -84,6 +84,37 @@ def test_migration_targets_single_node_cluster_is_out_of_scope_and_no_nodes_is_n
     assert counts == {"pass": 0, "finding": 0, "na": 1}
 
 
+def test_migration_targets_host_model_constraints_come_from_the_source_node_not_the_running_pod():
+    # KubeVirt (pkg/virt-controller/watch/migration/migration.go) adds cpu-model-migration.node.
+    # kubevirt.io/<model> and the host-model-required-features labels only to the MIGRATION TARGET
+    # pod, never to the running source pod we read: a host-model VM must derive them from the
+    # source node's own host-model-cpu/host-model-required-features labels, not from the (empty
+    # here) launcher nodeSelector/affinity.
+    c = ClusterFacts(nodes=[
+        node("n1", {"host-model-cpu.node.kubevirt.io/Skylake-Server": "true",
+                    "host-model-required-features.node.kubevirt.io/arch-capabilities": "true"}),
+        node("n2", {"cpu-model-migration.node.kubevirt.io/Skylake-Server": "true",
+                    "host-model-required-features.node.kubevirt.io/arch-capabilities": "true"}),
+        node("n3", {"cpu-model-migration.node.kubevirt.io/Skylake-Server": "true"}),  # missing the feature
+    ])
+    vms = [vm("hm", node="n1", cpu_model="host-model", launcher_node_selector={}, launcher_affinity=[])]
+    findings, counts = run("VM-MIGRATION-TARGETS", vms, c)
+    # only n2 satisfies both the migrated CPU model and the required feature: a single target
+    assert statuses(findings) == {"ns/hm": "warning"}
+    assert "n2" in [f for f in findings if f.target == "ns/hm"][0].detail
+    assert "n3" not in [f for f in findings if f.target == "ns/hm"][0].detail
+
+
+def test_migration_targets_single_target_is_structural_on_a_two_node_cluster():
+    c = ClusterFacts(nodes=[node("n1"), node("n2")])
+    findings, counts = run("VM-MIGRATION-TARGETS", [vm("v", launcher_node_selector={}, launcher_affinity=[])], c)
+    assert statuses(findings) == {"ns/v": "info"}
+    # the same shape on a 3-node cluster (not structural: a 3rd node could have hosted it) stays a warning
+    three = ClusterFacts(nodes=[node("n1"), node("n2"), node("n3", unschedulable=True)])
+    findings, _ = run("VM-MIGRATION-TARGETS", [vm("v", launcher_node_selector={}, launcher_affinity=[])], three)
+    assert statuses(findings) == {"ns/v": "info"}  # n3 is unschedulable: only 2 candidates either way
+
+
 # ---- 3 CPU-MODEL-NOT-PORTABLE -----------------------------------------------------------------
 
 def _cpu_nodes(*host_models, named=("Skylake-Server",)):
@@ -180,25 +211,47 @@ def test_n1_headroom_scope():
 # ---- 6 VMI-PAUSED-OR-ERROR ------------------------------------------------------------------------
 
 def test_paused_or_error():
+    # KubeVirt 1.7 (pkg/virt-handler/vm.go) sets "PausedByUser" (a user pause is not an outage) and a
+    # transient "PausedByMigrationMonitor" during a live migration pause: neither is a finding.
     vms = [vm("io", printable_status="Paused", paused_reason="PausedIOError"),
-           vm("user", printable_status="Paused", paused_reason="PausedUser"),
+           vm("user", printable_status="Paused", paused_reason="PausedByUser"),
+           vm("migmon", printable_status="Paused", paused_reason="PausedByMigrationMonitor"),
            vm("crash", printable_status="CrashLoopBackOff", running=False),
            vm("unsched", printable_status="ErrorUnschedulable", running=False),
            vm("ok", printable_status="Running"), vm("unknown", printable_status="")]
     findings, counts = run("VMI-PAUSED-OR-ERROR", vms)
     assert statuses(findings) == {"ns/io": "critical", "ns/crash": "critical", "ns/unsched": "critical"}
-    assert counts == {"pass": 2, "finding": 3, "na": 1}
+    assert counts == {"pass": 3, "finding": 3, "na": 1}
 
 
 # ---- 7 MIGRATION-FAILURE-HISTORY ------------------------------------------------------------------
 
-def test_migration_failure_history():
-    vms = [vm("f", failed_migrations=2, last_migration_failure="not converging"), vm("ok", failed_migrations=0),
-           vm("state", failed_migrations=0, last_migration_failure="timeout"), vm("unknown")]
-    findings, counts = run("MIGRATION-FAILURE-HISTORY", vms)
-    assert sorted(f.target for f in findings) == ["ns/f", "ns/state"]
-    assert "2 failed" in [f for f in findings if f.target == "ns/f"][0].detail
-    assert counts == {"pass": 1, "finding": 2, "na": 1}
+def test_migration_failure_history_ignores_old_failures_and_flags_recent_ones():
+    c = ClusterFacts(collected_at="2026-11-20T00:00:00Z")
+    vms = [
+        vm("recent", failed_migration_timestamps=["2026-11-18T00:00:00Z"]),  # 2 days old
+        vm("old", failed_migration_timestamps=["2026-10-01T00:00:00Z"]),  # 50 days old: ignored
+        vm("mixed", failed_migration_timestamps=["2026-10-01T00:00:00Z", "2026-11-19T00:00:00Z"]),
+        vm("none_failed", failed_migration_timestamps=[]),
+        vm("unknown_time", failed_migration_timestamps=[""]),  # cannot tell if it's recent
+        vm("live_recent", last_migration_failure="timeout", last_migration_failure_time="2026-11-19T00:00:00Z"),
+        vm("live_old", last_migration_failure="timeout", last_migration_failure_time="2026-10-01T00:00:00Z"),
+        vm("not_collected"),
+    ]
+    findings, counts = run("MIGRATION-FAILURE-HISTORY", vms, c)
+    assert sorted(f.target for f in findings) == ["ns/live_recent", "ns/mixed", "ns/recent"]
+    assert "1 failed migration" in [f for f in findings if f.target == "ns/recent"][0].detail
+    assert "last failure: timeout" in [f for f in findings if f.target == "ns/live_recent"][0].detail
+    assert counts == {"pass": 3, "finding": 3, "na": 2}
+
+
+def test_migration_failure_history_max_age_is_configurable():
+    c = ClusterFacts(collected_at="2026-11-20T00:00:00Z")
+    vms = [vm("v", failed_migration_timestamps=["2026-11-10T00:00:00Z"])]  # 10 days old
+    findings, _ = run("MIGRATION-FAILURE-HISTORY", vms, c, cfg=dict(DEFAULTS, migration_failure_max_age_days=14))
+    assert [f.target for f in findings] == ["ns/v"]
+    findings, _ = run("MIGRATION-FAILURE-HISTORY", vms, c, cfg=dict(DEFAULTS, migration_failure_max_age_days=5))
+    assert findings == []
 
 
 # ---- 8 UPGRADE-MIGRATION-FAILURE-POLICY -----------------------------------------------------------

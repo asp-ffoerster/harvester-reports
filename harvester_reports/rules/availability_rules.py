@@ -1,8 +1,10 @@
 """0.4.0 migration and availability rules."""
+import datetime
 from collections import defaultdict
 
 from harvester_reports.rules.base import Finding, Rule
-from harvester_reports.rules.common import KV_HW, KV_MIG, counts, evaluate, parse_json, vm_nodes
+from harvester_reports.rules.common import (KV_HW, KV_MIG, counts, evaluate, parse_json, parse_time, reference_time,
+                                            vm_nodes)
 
 KV_MAINT = "https://kubevirt.io/user-guide/cluster_admin/node_maintenance/"
 KV_AFFINITY = "https://kubevirt.io/user-guide/compute/node_assignment/"
@@ -19,9 +21,14 @@ HOST_MODELS = ("host-model", "host-passthrough")
 HOST_MODEL_LABEL = "host-model-cpu.node.kubevirt.io/"
 CPU_MODEL_LABEL = "cpu-model.node.kubevirt.io/"
 CPU_FEATURE_LABEL = "cpu-feature.node.kubevirt.io/"
+HOST_MODEL_REQUIRED_FEATURES_LABEL = "host-model-required-features.node.kubevirt.io/"
+CPU_MODEL_MIGRATION_LABEL = "cpu-model-migration.node.kubevirt.io/"
 ERROR_STATUSES = ("CrashLoopBackOff", "ErrorUnschedulable", "ErrImagePull", "ImagePullBackOff",
                   "ErrorPvcNotFound", "DataVolumeError", "Unknown")
 NO_EVICTION = ("None", "External")
+# KubeVirt 1.7 (pkg/virt-handler/vm.go) Paused condition reasons that are not an outage: a user-
+# requested pause, and the transient pause a live migration can set while it is being prepared.
+EXEMPT_PAUSE_REASONS = ("PausedByUser", "PausedByMigrationMonitor")
 
 
 def _not_migratable(vms, cluster, cfg):
@@ -69,28 +76,60 @@ def node_accepts(node, selector, terms):
     return not terms or any(all(_expr_match(e, node) for e in term) for term in terms)
 
 
+def effective_cpu_model(vm, cluster):
+    """The VM's CPU model, else the KubeVirt cpuModel, else "host-model" (KubeVirt's own default);
+    None only when neither is set and the KubeVirt configuration was not read."""
+    if vm.cpu_model:
+        return vm.cpu_model
+    if cluster.default_cpu_model is None:
+        return None
+    return cluster.default_cpu_model or "host-model"
+
+
+def _host_model_migration_extra(vm, cluster):
+    """For a host-model VM, KubeVirt adds cpu-model-migration.node.kubevirt.io/<model> and the
+    host-model-required-features labels only to the next MIGRATION TARGET pod (migration.go), never
+    to the running source pod the launcher scheduling fields come from: derive the same constraints
+    from the source node's own host-model-cpu/host-model-required-features labels."""
+    src = next((n for n in cluster.nodes if n["name"] == vm.node), None)
+    if not src:
+        return {}
+    extra = {}
+    for key, value in (src.get("labels") or {}).items():
+        if key.startswith(HOST_MODEL_LABEL):
+            extra[CPU_MODEL_MIGRATION_LABEL + key[len(HOST_MODEL_LABEL):]] = value
+        elif key.startswith(HOST_MODEL_REQUIRED_FEATURES_LABEL):
+            extra[key] = value
+    return extra
+
+
 def _migration_targets(vms, cluster, cfg):
     if not cluster.nodes or not any(n.get("labels") for n in cluster.nodes):
         return [], counts(n=len(vms) or 1)
     single = len(cluster.nodes) < 2
     candidates = vm_nodes(cluster)
+    structural = len(candidates) <= 2  # at most one other candidate node ever existed
 
     def check(vm):
         if not vm.running or single:
             return ("pass", "single-node cluster" if single else "")
         if vm.launcher_node_selector is None:
             return ("na", "virt-launcher pod not read")
+        selector = vm.launcher_node_selector
+        if effective_cpu_model(vm, cluster) == "host-model":
+            selector = dict(selector, **_host_model_migration_extra(vm, cluster))
         targets = [n["name"] for n in candidates if n["name"] != vm.node
-                   and node_accepts(n, vm.launcher_node_selector, vm.launcher_affinity or [])]
+                   and node_accepts(n, selector, vm.launcher_affinity or [])]
         if len(targets) >= 2:
             return ("pass", "")
-        pins = sorted(k for k in vm.launcher_node_selector
+        pins = sorted(k for k in selector
                       if not k.startswith((CPU_FEATURE_LABEL, "kubevirt.io/schedulable", "kubernetes.io/arch",
                                            "machine-type.node.kubevirt.io/")))
         hint = (" (constraints: %s)" % ", ".join(pins)) if pins else ""
         if not targets:
             return ("finding", "no other node can host it%s" % hint, "critical")
-        return ("finding", "only one other node can host it: %s%s" % (targets[0], hint), "warning")
+        severity = "info" if structural else "warning"
+        return ("finding", "only one other node can host it: %s%s" % (targets[0], hint), severity)
     return evaluate("VM-MIGRATION-TARGETS", "critical", vms, check)
 
 
@@ -113,11 +152,9 @@ def _cpu_model(vms, cluster, cfg):
     homogeneous = bool(nodes) and len(distinct_models) <= 1 and not feature_diff
 
     def check(vm):
-        model = vm.cpu_model
-        if not model:
-            if cluster.default_cpu_model is None:
-                return ("na", "CPU model unknown (KubeVirt configuration not read)")
-            model = cluster.default_cpu_model or "host-model"
+        model = effective_cpu_model(vm, cluster)
+        if model is None:
+            return ("na", "CPU model unknown (KubeVirt configuration not read)")
         if model in HOST_MODELS:
             if len(distinct_models) > 1:
                 return ("finding", "%s on nodes with different host CPU models: %s" % (model, ", ".join(distinct_models)),
@@ -181,7 +218,7 @@ def _n1_headroom(vms, cluster, cfg):
 
 def _paused_or_error(vms, cluster, cfg):
     def check(vm):
-        if vm.paused_reason and vm.paused_reason != "PausedUser":
+        if vm.paused_reason and vm.paused_reason not in EXEMPT_PAUSE_REASONS:
             return ("finding", "paused: %s" % vm.paused_reason)
         if vm.printable_status in ERROR_STATUSES:
             return ("finding", vm.printable_status)
@@ -192,15 +229,37 @@ def _paused_or_error(vms, cluster, cfg):
 
 
 def _failure_history(vms, cluster, cfg):
+    now = reference_time(cluster)
+    max_age = datetime.timedelta(days=cfg["migration_failure_max_age_days"])
+
     def check(vm):
-        if vm.failed_migrations is None and not vm.last_migration_failure:
+        if vm.failed_migration_timestamps is None and not vm.last_migration_failure:
             return ("na", "migrations not collected")
-        parts = []
-        if vm.failed_migrations:
-            parts.append("%d failed migration(s) kept by KubeVirt" % vm.failed_migrations)
+        recent, unknown = 0, 0
+        for ts in vm.failed_migration_timestamps or []:
+            t = parse_time(ts)
+            if t is None:
+                unknown += 1
+            elif now - t <= max_age:
+                recent += 1
+        last_recent = False
         if vm.last_migration_failure:
+            t = parse_time(vm.last_migration_failure_time)
+            if t is None:
+                unknown += 1
+            elif now - t <= max_age:
+                last_recent = True
+        parts = []
+        if recent:
+            parts.append("%d failed migration(s) kept by KubeVirt in the last %d day(s)"
+                         % (recent, cfg["migration_failure_max_age_days"]))
+        if last_recent:
             parts.append("last failure: %s" % vm.last_migration_failure)
-        return ("finding", "; ".join(parts)) if parts else ("pass", "")
+        if parts:
+            return ("finding", "; ".join(parts))
+        if unknown:
+            return ("na", "failed migration timestamp(s) missing: cannot tell if they are recent")
+        return ("pass", "")
     return evaluate("MIGRATION-FAILURE-HISTORY", "warning", vms, check)
 
 
@@ -252,7 +311,10 @@ AVAILABILITY_RULES = [
     Rule("VM-MIGRATION-TARGETS", "Running VM with fewer than two migration targets", "critical", "running VMs",
          "The virt-launcher pod's nodeSelector and required node affinity (pins, cluster network, CPU model and "
          "feature labels, TSC frequency, CPU manager) leave no other Ready schedulable node (critical) or only "
-         "one (warning): maintenance or a node failure cannot move the VM.",
+         "one (info on a cluster with only 2 such nodes, a structural limit; warning otherwise): maintenance or a "
+         "node failure cannot move the VM. For a host-model VM, the cpu-model-migration and required-feature "
+         "constraints KubeVirt only adds to the next migration's target pod are derived from the source node's own "
+         "host-model-cpu and host-model-required-features labels.",
          "Remove node pins, extend the VM's cluster network (VLAN config) to more nodes, use a CPU model that "
          "every node supports.",
          True, [KV_AFFINITY, KV_MIG], check_fleet=_migration_targets),
@@ -285,7 +347,9 @@ AVAILABILITY_RULES = [
          False, [KV_LIFECYCLE, KV_HW], check_fleet=_paused_or_error),
     Rule("MIGRATION-FAILURE-HISTORY", "VM with failed live migrations", "warning", "all VMs",
          "KubeVirt keeps the last migration objects of each VM; failed ones show a VM that does not converge or "
-         "hits a blocker, and will fail again during maintenance or an upgrade.",
+         "hits a blocker, and will fail again during maintenance or an upgrade. A failure older than "
+         "migration_failure_max_age_days (default 7) is no longer counted, so a problem fixed since then does not "
+         "keep showing up; not evaluable when a failed migration's timestamp cannot be read at all.",
          "Read the failure reason; for large busy VMs apply a MigrationPolicy (auto-converge, bandwidth, "
          "completion timeout) and cross-check with the MIGRATION-* rules.",
          False, [KV_MIG_POLICY, KV_MIG], check_fleet=_failure_history),
