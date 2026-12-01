@@ -97,7 +97,7 @@ def _leftovers(vms, cluster, cfg):
 
 
 WINDOWS_RULES = [
-    Rule("WIN-MEMORY-HOTPLUG-NO-DRIVER", "Windows VM open to memory hotplug without a guest driver", "warning",
+    Rule("WIN-MEMORY-HOTPLUG-NO-DRIVER", "Windows VM with memory hot-added without a guest driver", "warning",
          "Windows VMs",
          "With the LiveUpdate rollout strategy that Harvester sets, KubeVirt gives most VMs a maxGuest of four "
          "times their memory, and a memory change is applied live through virtio-mem; VMDP has no virtio-mem "

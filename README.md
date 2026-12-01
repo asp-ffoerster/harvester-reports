@@ -183,7 +183,7 @@ needs a guest or VM restart.
 | `VMI-PAUSED-OR-ERROR` | VM paused on I/O error or in an error state | critical | [link](https://kubevirt.io/user-guide/user_workloads/lifecycle/) |
 | `WIN-HYPERV` | Windows without the recommended Hyper-V enlightenments | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
 | `WIN-LEFTOVER-DEVICES` | Windows VM with leftover installation devices | info | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
-| `WIN-MEMORY-HOTPLUG-NO-DRIVER` | Windows VM open to memory hotplug without a guest driver | warning | [link](https://kubevirt.io/user-guide/compute/memory_hotplug/) |
+| `WIN-MEMORY-HOTPLUG-NO-DRIVER` | Windows VM with memory hot-added without a guest driver | warning | [link](https://kubevirt.io/user-guide/compute/memory_hotplug/) |
 | `WIN-RESERVED-MEMORY` | Windows VM above 8 GiB with less than 256 MiB reserved memory | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
 | `WIN-SHUTDOWN-GRACE` | Windows VM shutdown grace period below the threshold | warning | [link](https://docs.harvesterhci.io/v1.8/advanced/index#default-vm-termination-grace-period-seconds) |
 | `WIN-SQL-64LP-NUMA` | Windows VM above 64 vCPU in a single NUMA node | critical | [link](https://kubevirt.io/user-guide/compute/numa/) |
