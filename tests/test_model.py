@@ -274,9 +274,11 @@ def test_additional_guest_memory_overhead_ratio():
     snap = Snapshot(source="test")
     _, c = build_model(snap, DEFAULTS)
     assert c.additional_guest_memory_overhead_ratio is None  # setting absent
+    assert c.settings_read is False  # "Setting" kind was never collected
     snap.add("Setting", [{"metadata": {"name": "additional-guest-memory-overhead-ratio"}, "value": "1.5"}])
     _, c = build_model(snap, DEFAULTS)
     assert c.additional_guest_memory_overhead_ratio == 1.5
+    assert c.settings_read is True
     snap.objects["Setting"] = [{"metadata": {"name": "additional-guest-memory-overhead-ratio"}, "value": "0"}]
     _, c = build_model(snap, DEFAULTS)
     assert c.additional_guest_memory_overhead_ratio == 0.0
@@ -284,3 +286,30 @@ def test_additional_guest_memory_overhead_ratio():
     snap.objects["Setting"] = [{"metadata": {"name": "additional-guest-memory-overhead-ratio"}, "value": "not-a-number"}]
     _, c = build_model(snap, DEFAULTS)
     assert c.additional_guest_memory_overhead_ratio is None
+
+
+def test_settings_read_true_even_when_the_setting_list_is_empty():
+    # the "Setting" kind was collected (an empty list is still a collected kind), just with no
+    # object for this particular setting: distinct from the kind never having been read at all.
+    snap = Snapshot(source="test")
+    snap.add("Setting", [])
+    _, c = build_model(snap, DEFAULTS)
+    assert c.settings_read is True
+    assert c.additional_guest_memory_overhead_ratio is None
+
+
+def test_vmi_termination_grace_seconds_reflects_the_running_value():
+    vm = {"metadata": {"namespace": "ns", "name": "w"},
+          "spec": {"template": {"spec": {"terminationGracePeriodSeconds": 120}}}}
+    vmi = {"metadata": {"namespace": "ns", "name": "w"}, "spec": {"terminationGracePeriodSeconds": 3600}}
+    vms, _ = build_model(_snap_with_vm(vm, vmi), DEFAULTS)
+    r = vms[0]
+    assert r.termination_grace_seconds == 120  # VM spec: what would apply on the next create/update
+    assert r.vmi_termination_grace_seconds == 3600  # VMI spec: the value actually in effect
+
+
+def test_vmi_termination_grace_seconds_absent_without_a_vmi():
+    vm = {"metadata": {"namespace": "ns", "name": "w"},
+          "spec": {"template": {"spec": {"terminationGracePeriodSeconds": 120}}}}
+    vms, _ = build_model(_snap_with_vm(vm), DEFAULTS)
+    assert vms[0].vmi_termination_grace_seconds is None

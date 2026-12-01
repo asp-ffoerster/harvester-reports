@@ -75,6 +75,7 @@ class VMRecord:
     os_kernel_release: str = ""
     cpu_features: List[dict] = field(default_factory=list)  # {"name", "policy"}, policy defaults to require
     termination_grace_seconds: Optional[int] = None  # VM spec value only, see WIN-SHUTDOWN-GRACE
+    vmi_termination_grace_seconds: Optional[int] = None  # VMI spec value: what is actually in effect while running
     reserved_memory_gib: Optional[float] = None  # limits.memory - guest memory, else the annotation
     panic_devices: List[str] = field(default_factory=list)  # models
 
@@ -95,7 +96,8 @@ class ClusterFacts:
     default_cpu_model: Optional[str] = None  # KubeVirt cpuModel; "" = unset (host-model), None = not read
     default_grace_seconds: Optional[int] = None  # default-vm-termination-grace-period-seconds
     migration_network: Optional[str] = None  # vm-migration-network; "" = empty or absent, None = not read
-    additional_guest_memory_overhead_ratio: Optional[float] = None  # None = absent/unreadable/not read
+    additional_guest_memory_overhead_ratio: Optional[float] = None  # None = absent/unreadable; see settings_read
+    settings_read: bool = False  # "Setting" kind was collected at all, see WIN-RESERVED-MEMORY
 
 
 def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:
@@ -152,6 +154,8 @@ def _vm_record(vm: dict, vmi: Optional[dict], config: dict) -> VMRecord:
                       for f in cpu.get("features") or []]
     grace = tmpl.get("terminationGracePeriodSeconds")
     r.termination_grace_seconds = int(grace) if grace is not None else None
+    vmi_grace = (vmi.get("spec") or {}).get("terminationGracePeriodSeconds")
+    r.vmi_termination_grace_seconds = int(vmi_grace) if vmi_grace is not None else None
     r.reserved_memory_gib = _reserved_memory_gib(meta, dom, lim)
     r.panic_devices = [p.get("model", "") for p in dev.get("panicDevices") or []]
     r.dedicated_cpu = bool(cpu.get("dedicatedCpuPlacement"))
@@ -185,7 +189,8 @@ def _vm_record(vm: dict, vmi: Optional[dict], config: dict) -> VMRecord:
 
 
 def _cluster(snap: Snapshot) -> ClusterFacts:
-    c = ClusterFacts(errors=list(snap.errors), vmi_read="VirtualMachineInstance" in snap.objects)
+    c = ClusterFacts(errors=list(snap.errors), vmi_read="VirtualMachineInstance" in snap.objects,
+                      settings_read="Setting" in snap.objects)
     for n in snap.objects.get("Node", []):
         cap = (n.get("status") or {}).get("capacity") or {}
         c.nodes.append({"name": n["metadata"]["name"], "cpu": parse_cpu(cap.get("cpu", 0)),
@@ -201,7 +206,7 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
         mig = ((kv.get("spec") or {}).get("configuration") or {}).get("migrations") or {}
         c.migration_bandwidth = str(mig["bandwidthPerMigration"]) if "bandwidthPerMigration" in mig else ""
         c.default_cpu_model = ((kv.get("spec") or {}).get("configuration") or {}).get("cpuModel") or ""
-    if "Setting" in snap.objects:
+    if c.settings_read:
         c.migration_network = ""
     for s in snap.objects.get("Setting", []):
         name, value = s["metadata"]["name"], s.get("value") or s.get("default") or ""
