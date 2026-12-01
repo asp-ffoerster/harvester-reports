@@ -110,6 +110,7 @@ def _cpu_model(vms, cluster, cfg):
     distinct_models = sorted({m for ms in host_models.values() for m in ms})
     feature_sets = list(features.values()) if any(features.values()) else []
     feature_diff = sorted(set().union(*feature_sets) - frozenset.intersection(*feature_sets)) if len(feature_sets) > 1 else []
+    homogeneous = bool(nodes) and len(distinct_models) <= 1 and not feature_diff
 
     def check(vm):
         model = vm.cpu_model
@@ -124,6 +125,9 @@ def _cpu_model(vms, cluster, cfg):
             if feature_diff:
                 return ("finding", "%s on nodes whose CPU features differ: %s" % (model, ", ".join(feature_diff[:8])),
                         "critical")
+            if model == "host-model" and homogeneous:
+                return ("finding", "%s: migration only to nodes with the same CPU (homogeneous cluster today; "
+                        "consider a named model before adding a different host)" % model, "info")
             return ("finding", "%s: migration only to nodes with the same CPU" % model)
         if not nodes:
             return ("na", "no CPU model labels on the nodes")
@@ -254,8 +258,11 @@ AVAILABILITY_RULES = [
          True, [KV_AFFINITY, KV_MIG], check_fleet=_migration_targets),
     Rule("CPU-MODEL-NOT-PORTABLE", "CPU model that limits live migration", "warning", "all VMs",
          "host-model (the KubeVirt default when no cpuModel is set) and host-passthrough tie the VM to nodes with "
-         "the same CPU; it becomes critical when the nodes report different host models or CPU features, or "
-         "when a named model is missing on some nodes (for example after a microcode update hides TSX).",
+         "the same CPU; on a homogeneous cluster (every Ready node reports the same host-model and CPU feature "
+         "labels) the implicit host-model is only advisory (info: a different host added later would need a named "
+         "model instead), but host-passthrough stays a warning even there. It becomes critical when the nodes "
+         "report different host models or CPU features, or when a named model is missing on some nodes (for "
+         "example after a microcode update hides TSX).",
          "Set a named CPU model supported by every node (cluster-wide in the KubeVirt cpuModel, or per VM in "
          "spec.template.spec.domain.cpu.model) and restart the VM; test the model on a pilot VM first.",
          True, [KV_HW, HV_TSX], check_fleet=_cpu_model),

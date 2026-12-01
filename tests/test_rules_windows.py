@@ -31,6 +31,9 @@ def test_out_of_scope_and_unknown_os_for_every_windows_rule():
 # ---- 9 WIN-MEMORY-HOTPLUG-NO-DRIVER ------------------------------------------------------------
 
 def test_memory_hotplug_levels():
+    # a pending change (requested but not yet reflected in guestCurrent) and the mere possibility of
+    # hotplug (maxGuest above guest memory, true for almost every VM under the LiveUpdate rollout) are
+    # no longer reported: only memory actually hot-added, or a HotMemoryChange condition, is a finding
     vms = [vm("added", memory_at_boot_gib=32, memory_current_gib=40, memory_max_guest_gib=128),
            vm("pending", memory_at_boot_gib=8, memory_current_gib=8, memory_requested_gib=16, memory_max_guest_gib=32),
            vm("change", memory_at_boot_gib=8, memory_current_gib=8, hot_memory_change=True),
@@ -39,14 +42,13 @@ def test_memory_hotplug_levels():
            vm("units", memory_gib=62.5, memory_at_boot_gib=62.5, memory_current_gib=61.03515625,
               memory_max_guest_gib=62.5)]
     findings, counts = run("WIN-MEMORY-HOTPLUG-NO-DRIVER", vms)
-    assert sev(findings) == {"ns/added": "critical", "ns/pending": "warning", "ns/change": "warning",
-                             "ns/possible": "info"}
-    assert counts == {"pass": 2, "finding": 4, "na": 0}
+    assert sev(findings) == {"ns/added": "critical", "ns/change": "critical"}
+    assert counts == {"pass": 4, "finding": 2, "na": 0}
 
 
 def test_memory_hotplug_stopped_vm():
     findings, counts = run("WIN-MEMORY-HOTPLUG-NO-DRIVER", [vm("s", running=False), vm("m", running=False, memory_max_guest_gib=32)])
-    assert sev(findings) == {"ns/m": "info"} and counts == {"pass": 0, "finding": 1, "na": 1}
+    assert findings == [] and counts == {"pass": 1, "finding": 0, "na": 1}
 
 
 # ---- 16 WIN-SQL-SOCKET-LIMIT, 17 WIN-SQL-64LP-NUMA --------------------------------------------------
@@ -66,10 +68,13 @@ def test_sql_64_logical_processors_without_numa():
 # ---- 20 WIN-TPM-NOT-PERSISTENT ------------------------------------------------------------------------
 
 def test_tpm_and_secure_boot_on_recent_windows():
-    vms = [vm("none", os_kernel_release="20348", firmware="efi", secure_boot=True),
+    vms = [vm("none", os_kernel_release="22000", firmware="efi", secure_boot=True),
            vm("eph", os_kernel_release="26100", firmware="efi", secure_boot=True, tpm="ephemeral"),
-           vm("bios", os_name="Windows Server 2022 Standard", tpm="persistent"),
+           vm("bios", os_name="Windows 11 Pro", tpm="persistent"),
            vm("ok", os_kernel_release="26100", firmware="efi", secure_boot=True, tpm="persistent"),
+           # Server 2022 (build 20348) is in scope for WIN-VBS-NESTED but out of scope here: TPM is persistent
+           # enough a concern only from Windows 11 / Server 2025 on
+           vm("server2022", os_kernel_release="20348"),
            vm("old", os_kernel_release="17763"),
            vm("unknown")]
     findings, counts = run("WIN-TPM-NOT-PERSISTENT", vms)
@@ -77,22 +82,24 @@ def test_tpm_and_secure_boot_on_recent_windows():
     assert "no TPM" in [f for f in findings if f.target == "ns/none"][0].detail
     assert "non-persistent" in [f for f in findings if f.target == "ns/eph"][0].detail
     assert "Secure Boot" in [f for f in findings if f.target == "ns/bios"][0].detail
-    assert counts == {"pass": 2, "finding": 3, "na": 1}
+    assert counts == {"pass": 3, "finding": 3, "na": 1}
 
 
 # ---- 24 WIN-LEFTOVER-DEVICES ------------------------------------------------------------------------
 
 def test_leftover_devices():
+    # the USB tablet is never flagged: Harvester adds it to every VM by default
     disks = [{"name": "root", "kind": "disk", "source": "persistentVolumeClaim", "claim": "root"},
              {"name": "iso", "kind": "cdrom", "source": "persistentVolumeClaim", "claim": "win-iso"},
              {"name": "vmdp", "kind": "cdrom", "source": "containerDisk", "claim": ""},
              {"name": "ci", "kind": "disk", "source": "cloudInitNoCloud", "claim": ""}]
     findings, counts = run("WIN-LEFTOVER-DEVICES", [vm("x", disks=disks, inputs=[{"type": "tablet", "bus": "usb"}]),
+                                                    vm("tablet-only", disks=disks[:1], inputs=[{"type": "tablet", "bus": "usb"}]),
                                                     vm("clean", disks=disks[:1])])
     assert sev(findings) == {"ns/x": "info"}
     detail = findings[0].detail
-    assert "USB tablet" in detail and "iso" in detail and "vmdp" in detail and "root" not in detail
-    assert counts == {"pass": 1, "finding": 1, "na": 0}
+    assert "USB tablet" not in detail and "iso" in detail and "vmdp" in detail and "root" not in detail
+    assert counts == {"pass": 2, "finding": 1, "na": 0}
 
 
 def test_rule_metadata():

@@ -27,13 +27,16 @@ def findings(cluster, rule_id):
     ("UPGRADE-MIGRATION-FAILURE-POLICY", {"settings/upgrade-config": "warning"}),
     ("VMI-OUTDATED-LAUNCHER", {"demo/linux-app": "warning"}),
     ("VM-RESTART-REQUIRED", {"demo/win-dc01": "info"}),
-    ("WIN-MEMORY-HOTPLUG-NO-DRIVER", {"demo/win-modern": "critical", "demo/win-dc01": "info"}),
+    # win-dc01 has maxGuest (16Gi) above guest memory (4Gi) but was never hot-added: no longer reported
+    ("WIN-MEMORY-HOTPLUG-NO-DRIVER", {"demo/win-modern": "critical"}),
     ("WIN-SQL-SOCKET-LIMIT", {"demo/win-sql": "warning", "demo/win-legacy": "info"}),
     ("WIN-SQL-64LP-NUMA", {"demo/win-sql": "critical"}),
-    ("WIN-TPM-NOT-PERSISTENT", {"demo/win-dc01": "info", "demo/win-modern": "info"}),
+    # win-dc01 is Server 2022 (build unknown, name only): out of scope now, only Windows 11 / Server 2025 (win-modern)
+    ("WIN-TPM-NOT-PERSISTENT", {"demo/win-modern": "info"}),
     ("WIN-LEFTOVER-DEVICES", {"demo/win-sql": "info"}),
-    ("BACKUP-COVERAGE", {"demo/win-dc01": "warning", "demo/win-modern": "warning", "demo/linux-app": "info",
-                         "demo/win-sql": "info", "settings/csi-driver-config": "warning"}),
+    # linux-app and win-sql disks are all on ext-csi (no Longhorn disk at all): one fleet-level finding
+    ("BACKUP-COVERAGE", {"demo/win-dc01": "warning", "demo/win-modern": "warning",
+                         "fleet/external-storage": "info", "settings/csi-driver-config": "warning"}),
     ("SNAPSHOT-ACCUMULATION", {"demo/win-dc01": "info"}),
     ("LONGHORN-REDUNDANCY", {"demo/win-dc01": "warning", "demo/win-modern": "critical",
                              "longhorn/replica-soft-anti-affinity": "warning"}),

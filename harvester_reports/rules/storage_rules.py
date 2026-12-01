@@ -58,21 +58,16 @@ def _backup_coverage(vms, cluster, cfg):
         if not resolved:
             return ("na", "volume claims not found")
         lh = [d for d in resolved if d["provisioner"] == LONGHORN_DRIVER]
-        other = sorted({d["provisioner"] for d in resolved if d["provisioner"] != LONGHORN_DRIVER})
-        notes, severity = [], "info"
-        if lh:
-            if vm.backups is None:
-                return ("na", "VM backups not collected")
-            ready = [b for b in vm.backups if b.get("type") == "backup" and b.get("ready")]
-            recent = [b for b in ready if parse_time(b.get("created")) and now - parse_time(b["created"]) <= max_age]
-            if not recent:
-                last = max((b.get("created", "") for b in ready), default="")
-                notes.append("no ready backup in the last %d days (last: %s)" % (cfg["backup_max_age_days"], last or "none"))
-                severity = "warning"
-        if other:
-            notes.append("disks on %s: VM backups do not copy them to the backup target, an external backup is needed"
-                         % ", ".join(other))
-        return ("finding", "; ".join(notes), severity) if notes else ("pass", "")
+        if not lh:
+            return ("pass", "")
+        if vm.backups is None:
+            return ("na", "VM backups not collected")
+        ready = [b for b in vm.backups if b.get("type") == "backup" and b.get("ready")]
+        recent = [b for b in ready if parse_time(b.get("created")) and now - parse_time(b["created"]) <= max_age]
+        if recent:
+            return ("pass", "")
+        last = max((b.get("created", "") for b in ready), default="")
+        return ("finding", "no ready backup in the last %d days (last: %s)" % (cfg["backup_max_age_days"], last or "none"))
     findings, c = evaluate("BACKUP-COVERAGE", "warning", vms, check)
     # backup target
     if cluster.backup_target_set is None or not _storage_known(cluster):
@@ -83,6 +78,25 @@ def _backup_coverage(vms, cluster, cfg):
         c["finding"] += 1
         findings.append(Finding("BACKUP-COVERAGE", "warning", "settings/backup-target",
                                 "no backup target while VMs have Longhorn volumes"))
+    # disks on another CSI driver: one fleet-level finding instead of one per VM
+    if not _storage_known(cluster):
+        c["na"] += 1
+    else:
+        other_vms, provisioners = 0, set()
+        for vm in vms:
+            resolved = [d for d in _data_disks(vm) if d.get("provisioner") is not None]
+            other = {d["provisioner"] for d in resolved if d["provisioner"] != LONGHORN_DRIVER}
+            if other:
+                other_vms += 1
+                provisioners |= other
+        if other_vms:
+            c["finding"] += 1
+            findings.append(Finding("BACKUP-COVERAGE", "info", "fleet/external-storage",
+                                    "%d VM(s) have disks outside Longhorn (%s): VM backups do not copy them to the "
+                                    "backup target, an external backup is needed"
+                                    % (other_vms, ", ".join(sorted(provisioners)))))
+        else:
+            c["pass"] += 1
     # csi-driver-config must list every provisioner used by VM disks for snapshots and backups
     conf = parse_json(cluster.harvester_settings.get("csi-driver-config", ""))
     if not cluster.settings_read or not _storage_known(cluster) or not isinstance(conf, dict):
@@ -135,7 +149,7 @@ def _longhorn(vms, cluster, cfg):
         if not lh:
             return ("pass", "")
         root = _root_disk([d for d in vm.disks if d.get("kind") != "cdrom"])
-        notes, severity = [], "warning"
+        notes, severity, only_single_replica = [], "warning", True
         for d in lh:
             if d.get("replicas") == 1:
                 is_root = d is root
@@ -144,7 +158,13 @@ def _longhorn(vms, cluster, cfg):
             if d.get("robustness") in ("degraded", "faulted"):
                 notes.append("%s is %s" % (d["name"], d["robustness"]))
                 severity = "critical" if d["robustness"] == "faulted" else severity
-        return ("finding", "; ".join(notes), severity) if notes else ("pass", "")
+                only_single_replica = False
+        if not notes:
+            return ("pass", "")
+        if len(cluster.nodes) == 1 and only_single_replica:
+            return ("finding", "; ".join(notes) + " (single-node cluster: a second replica needs a second node)",
+                    "info")
+        return ("finding", "; ".join(notes), severity)
     findings, c = evaluate("LONGHORN-REDUNDANCY", "warning", vms, check)
     s = cluster.longhorn_settings
     if "LonghornSetting" not in cluster.collected or not s:
@@ -197,7 +217,8 @@ STORAGE_RULES = [
     Rule("BACKUP-COVERAGE", "VM disks without a recent backup", "warning", "cluster and VMs with volumes",
          "A Longhorn volume is only recoverable after a node or disk loss if a backup reached the backup target; "
          "VM backups do not copy disks of other CSI drivers there, and a CSI driver missing from "
-         "csi-driver-config makes VM snapshots and backups of its disks fail.",
+         "csi-driver-config makes VM snapshots and backups of its disks fail. Disks on another CSI driver are "
+         "reported once for the whole fleet (how many VMs, which drivers), not one finding per VM.",
          "Configure a backup target and a recurring backup policy; cover non-Longhorn disks with the storage "
          "vendor's or a guest-level backup; add every CSI driver in use to csi-driver-config.",
          False, [HV_BACKUP, HV_CSI], check_fleet=_backup_coverage),
@@ -209,9 +230,10 @@ STORAGE_RULES = [
     Rule("LONGHORN-REDUNDANCY", "Longhorn volume or setting with weak redundancy", "warning",
          "VMs with Longhorn volumes, Longhorn settings",
          "A single-replica volume (critical for the root disk) is lost with its node and is not live migratable; "
-         "a degraded or faulted volume has lost replicas now. replica-soft-anti-affinity lets replicas share a "
-         "node, a low storage-minimal-available-percentage lets disks fill up, and without replica auto-balance "
-         "replicas stay unbalanced after a node returns.",
+         "a degraded or faulted volume has lost replicas now. On a single-node cluster a single replica is "
+         "expected (there is no second node to host another one) and only info. replica-soft-anti-affinity lets "
+         "replicas share a node, a low storage-minimal-available-percentage lets disks fill up, and without "
+         "replica auto-balance replicas stay unbalanced after a node returns.",
          "Use a storage class with at least 2 replicas (3 recommended); changing the class requires migrating the "
          "volume. Repair degraded volumes; review the Longhorn settings.",
          False, [LH_SETTINGS, LH_BEST], check_fleet=_longhorn),

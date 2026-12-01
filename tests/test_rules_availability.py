@@ -95,10 +95,12 @@ def _cpu_nodes(*host_models, named=("Skylake-Server",)):
     return nodes
 
 
-def test_cpu_model_host_model_warning_then_critical_when_nodes_differ():
+def test_cpu_model_host_model_info_on_homogeneous_cluster_then_critical_when_nodes_differ():
     same = ClusterFacts(nodes=_cpu_nodes("Skylake-Server", "Skylake-Server"), default_cpu_model="")
     findings, counts = run("CPU-MODEL-NOT-PORTABLE", [vm("hm"), vm("pt", cpu_model="host-passthrough")], same)
-    assert statuses(findings) == {"ns/hm": "warning", "ns/pt": "warning"}
+    # implicit host-model on a homogeneous cluster is merely advisory; host-passthrough stays a warning
+    assert statuses(findings) == {"ns/hm": "info", "ns/pt": "warning"}
+    assert "homogeneous" in [f for f in findings if f.target == "ns/hm"][0].detail
     mixed = ClusterFacts(nodes=_cpu_nodes("Skylake-Server", "Cascadelake-Server"), default_cpu_model="")
     findings, _ = run("CPU-MODEL-NOT-PORTABLE", [vm("hm")], mixed)
     assert statuses(findings) == {"ns/hm": "critical"} and "Cascadelake-Server" in findings[0].detail

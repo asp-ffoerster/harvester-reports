@@ -47,6 +47,8 @@ def sev(findings):
 # ---- 10 BACKUP-COVERAGE ------------------------------------------------------------------------
 
 def test_backup_coverage_per_vm():
+    # disks on another CSI driver no longer land in the per-VM finding (see the fleet-level test below):
+    # "external" (no Longhorn disk at all) now passes, "both" keeps only its own backup-recency finding
     vms = [vm("recent", disks=[disk("root")], backups=[backup("b", "2026-11-18T00:00:00Z")]),
            vm("old", disks=[disk("root")], backups=[backup("b", "2026-10-01T00:00:00Z"),
                                                     backup("s", "2026-11-19T00:00:00Z", kind="snapshot")]),
@@ -57,10 +59,15 @@ def test_backup_coverage_per_vm():
            vm("iso-only", disks=[disk("iso", kind="cdrom")], backups=[]),
            vm("unknown", disks=[disk("root")], backups=None)]
     findings, counts = run("BACKUP-COVERAGE", vms)
-    assert sev(findings) == {"ns/old": "warning", "ns/notready": "warning", "ns/external": "info", "ns/both": "warning"}
+    assert sev(findings) == {"ns/old": "warning", "ns/notready": "warning", "ns/both": "warning",
+                             "fleet/external-storage": "info"}
     both = [f for f in findings if f.target == "ns/both"][0].detail
-    assert "no ready backup" in both and "csi.vendor.example" in both
-    assert counts == {"pass": 3 + 2, "finding": 4, "na": 1}  # 3 VMs + backup-target + csi-driver-config
+    assert "no ready backup" in both and "csi.vendor.example" not in both
+    ext = [f for f in findings if f.target == "fleet/external-storage"][0].detail
+    assert "2 VM" in ext and "csi.vendor.example" in ext
+    # per-vm: recent, external, nodisk, iso-only pass; old, notready, both finding; unknown na
+    # fleet: backup-target pass, external-storage finding, csi-driver-config pass
+    assert counts == {"pass": 4 + 2, "finding": 3 + 1, "na": 1}
 
 
 def test_backup_coverage_cluster_settings():
@@ -69,13 +76,15 @@ def test_backup_coverage_cluster_settings():
               backups=[backup("b", "2026-11-19T00:00:00Z")])]
     findings, counts = run("BACKUP-COVERAGE", vms, c)
     assert sev(findings) == {"settings/backup-target": "warning", "settings/csi-driver-config": "warning",
-                             "ns/a": "info"}
+                             "fleet/external-storage": "info"}
     assert "csi.vendor.example" in [f for f in findings if f.target == "settings/csi-driver-config"][0].detail
+    ext = [f for f in findings if f.target == "fleet/external-storage"][0].detail
+    assert "1 VM" in ext and "csi.vendor.example" in ext
 
 
 def test_backup_coverage_na_without_storage_or_settings():
     findings, counts = run("BACKUP-COVERAGE", [vm(disks=[disk("root")], backups=[])], ClusterFacts())
-    assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 3}
+    assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 4}
 
 
 # ---- 11 SNAPSHOT-ACCUMULATION ----------------------------------------------------------------------
@@ -122,6 +131,23 @@ def test_longhorn_rules_na_without_longhorn():
     c = facts(collected=["PersistentVolumeClaim", "StorageClass"], longhorn_settings={})
     findings, counts = run("LONGHORN-REDUNDANCY", [vm(disks=[disk("root", replicas=1)]), vm("x")], c)
     assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 3}
+
+
+def test_longhorn_single_node_cluster_single_replica_is_info():
+    c = facts(nodes=[{"name": "n1"}])
+    findings, counts = run("LONGHORN-REDUNDANCY",
+                           [vm("root1", disks=[disk("root", replicas=1, boot=1)]), vm("ok", disks=[disk("root")])], c)
+    assert sev(findings) == {"ns/root1": "info"}
+    assert "single-node cluster" in findings[0].detail
+    assert counts == {"pass": 1 + 1, "finding": 1, "na": 0}
+
+
+def test_longhorn_single_node_cluster_degraded_or_faulted_stay_escalated():
+    c = facts(nodes=[{"name": "n1"}])
+    findings, counts = run("LONGHORN-REDUNDANCY",
+                           [vm("degraded", disks=[disk("root", robustness="degraded")]),
+                            vm("faulted", disks=[disk("root", replicas=1, robustness="faulted", boot=1)])], c)
+    assert sev(findings) == {"ns/degraded": "warning", "ns/faulted": "critical"}
 
 
 # ---- 13 NO-STORAGE-NETWORK --------------------------------------------------------------------------
