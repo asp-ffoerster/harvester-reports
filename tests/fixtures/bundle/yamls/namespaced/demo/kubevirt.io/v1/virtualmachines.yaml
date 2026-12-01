@@ -81,3 +81,31 @@ items:
             - {name: rootdisk, disk: {bus: virtio}}
         networks:
         - {name: nic0, multus: {networkName: demo/vlan10}}
+- metadata:
+    name: win-modern
+    namespace: demo
+    labels: {harvesterhci.io/os: windows}
+    annotations: {harvesterhci.io/reservedMemory: 100Mi}
+  spec:
+    template:
+      spec:
+        terminationGracePeriodSeconds: 120
+        domain:
+          cpu:
+            sockets: 1
+            cores: 8
+            threads: 1
+            features:
+            - {name: invtsc, policy: require}
+          memory: {guest: 32Gi}
+          resources:
+            limits: {cpu: "8", memory: 32868Mi}
+          devices:
+            panicDevices:
+            - {model: hyperv}
+            interfaces:
+            - {name: nic0, model: virtio, bridge: {}, macAddress: "52:54:00:00:00:04"}
+            disks:
+            - {name: rootdisk, disk: {bus: virtio}, cache: writeback, errorPolicy: report}
+        networks:
+        - {name: nic0, multus: {networkName: demo/vlan10}}

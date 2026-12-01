@@ -24,3 +24,11 @@ items:
     conditions:
     - {type: AgentConnected, status: "True"}
     guestOSInfo: {id: sles, prettyName: SUSE Linux Enterprise Server 15 SP7}
+- metadata: {name: win-modern, namespace: demo}
+  status:
+    phase: Running
+    nodeName: node-b
+    qosClass: Burstable
+    conditions:
+    - {type: AgentConnected, status: "True"}
+    guestOSInfo: {id: mswindows, prettyName: Windows Server 2025 Standard, versionId: "2022", kernelRelease: "26100"}

@@ -23,7 +23,7 @@ def test_audit_on_the_fixture_bundle():
     (c,) = result.clusters
     assert isinstance(c, ClusterAudit)
     assert c.name == "demo" and c.source == "bundle"
-    assert {v.name for v in c.vms} == {"win-dc01", "win-legacy", "linux-app"}
+    assert {v.name for v in c.vms} == {"win-dc01", "win-legacy", "linux-app", "win-modern"}
     assert isinstance(c.cluster, ClusterFacts)
     assert c.harvester_version == c.cluster.version
     assert "HW-EMULATED-NIC" in {f.rule_id for f in c.findings}
@@ -299,3 +299,25 @@ def test_a_0_2_0_report_without_the_0_3_0_fields_reads_with_defaults():
     facts = old.clusters[0].cluster
     assert facts.default_cpu_model is None and facts.default_grace_seconds is None and facts.migration_network is None
     json.dumps(old.to_dict(), allow_nan=False)
+
+
+def test_fixture_exercises_every_0_3_0_rule():
+    # win-dc01: Server 2022, no grace period in its spec (setting 120 s), DC
+    # win-legacy: Windows, version unknown; linux-app: 64 GiB with a CPU limit
+    # win-modern: Server 2025 on host-model, 120 s, 100 MiB reserved, hyperv panic device, invtsc,
+    #             writeback disk with errorPolicy report
+    c = audit(bundle=FIXTURE).clusters[0]
+    targets = {}
+    for f in c.findings:
+        targets.setdefault(f.rule_id, []).append(f.target)
+    assert c.counts["WIN-VBS-NESTED"] == {"pass": 2, "finding": 1, "na": 1}
+    assert targets["WIN-VBS-NESTED"] == ["demo/win-modern"]
+    assert c.counts["DC-RESTORE-ROLLBACK"] == {"pass": 0, "finding": 1, "na": 0}
+    assert targets["DC-RESTORE-ROLLBACK"] == ["demo/win-dc01"]
+    assert c.counts["WIN-SHUTDOWN-GRACE"] == {"pass": 1, "finding": 3, "na": 0}
+    assert c.counts["MIGRATION-SINGLE-STREAM"] == {"pass": 2, "finding": 2, "na": 0}
+    assert sorted(targets["MIGRATION-SINGLE-STREAM"]) == ["demo/linux-app", "demo/win-modern"]
+    assert c.counts["MIGRATION-NETWORK"] == {"pass": 0, "finding": 1, "na": 0}
+    for rule_id in ("WIN-RESERVED-MEMORY", "PANIC-DEVICE", "DISK-CACHE-POLICY", "INVTSC-WINDOWS"):
+        assert targets[rule_id] == ["demo/win-modern"], rule_id
+    assert c.counts["WIN-RESERVED-MEMORY"] == {"pass": 3, "finding": 1, "na": 0}

@@ -5,3 +5,5 @@ items:
   value: '{"cpu":1600,"memory":100,"storage":200}'
 - metadata: {name: server-version}
   value: v1.8.2
+- metadata: {name: default-vm-termination-grace-period-seconds}
+  default: "120"
