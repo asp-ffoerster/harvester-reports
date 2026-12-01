@@ -70,6 +70,13 @@ class VMRecord:
     dc_candidate: bool = False
     anti_affinity: bool = False
     metrics: Dict[str, float] = field(default_factory=dict)
+    # 0.3.0: guest OS version as reported by the guest agent (Windows: versionId and build number)
+    os_version_id: str = ""
+    os_kernel_release: str = ""
+    cpu_features: List[dict] = field(default_factory=list)  # {"name", "policy"}, policy defaults to require
+    termination_grace_seconds: Optional[int] = None  # VM spec value only, see WIN-SHUTDOWN-GRACE
+    reserved_memory_gib: Optional[float] = None  # limits.memory - guest memory, else the annotation
+    panic_devices: List[str] = field(default_factory=list)  # models
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -85,6 +92,9 @@ class ClusterFacts:
     version: Optional[str] = None
     errors: List[dict] = field(default_factory=list)  # structured errors, see errors.py
     vmi_read: bool = True
+    default_cpu_model: Optional[str] = None  # KubeVirt cpuModel; "" = unset (host-model), None = not read
+    default_grace_seconds: Optional[int] = None  # default-vm-termination-grace-period-seconds
+    migration_network: Optional[str] = None  # vm-migration-network; "" = empty or absent, None = not read
 
 
 def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:
@@ -97,6 +107,16 @@ def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:
     if os_id or label:
         return "linux", pretty
     return "unknown", pretty
+
+
+def _reserved_memory_gib(meta: dict, dom: dict, lim: dict) -> Optional[float]:
+    """The Harvester mutator sets guest = limits.memory - reserved (annotation, else 100Mi), so the
+    difference is what is applied; the annotation alone is the fallback when guest memory is absent."""
+    guest = (dom.get("memory") or {}).get("guest")
+    if guest and "memory" in lim:
+        return parse_quantity_gib(lim["memory"]) - parse_quantity_gib(guest)
+    ann = (meta.get("annotations") or {}).get("harvesterhci.io/reservedMemory")
+    return parse_quantity_gib(ann) if ann else None
 
 
 def _classify_dc(r: "VMRecord", config: dict) -> None:
@@ -117,6 +137,8 @@ def _vm_record(vm: dict, vmi: Optional[dict], config: dict) -> VMRecord:
     status = vmi.get("status") or {}
     r = VMRecord(namespace=meta.get("namespace", ""), name=meta.get("name", ""))
     r.os_family, r.os_name = _os_family(vm, vmi)
+    info = status.get("guestOSInfo") or {}
+    r.os_version_id, r.os_kernel_release = str(info.get("versionId") or ""), str(info.get("kernelRelease") or "")
     r.running = status.get("phase") == "Running"
     r.node = status.get("nodeName", "")
     r.sockets, r.cores, r.threads = (int(cpu.get(k) or 1) for k in ("sockets", "cores", "threads"))
@@ -125,6 +147,12 @@ def _vm_record(vm: dict, vmi: Optional[dict], config: dict) -> VMRecord:
     mem = (dom.get("memory") or {}).get("guest") or req.get("memory") or lim.get("memory")
     r.memory_gib = parse_quantity_gib(mem) if mem else 0.0
     r.cpu_model = cpu.get("model", "")
+    r.cpu_features = [{"name": f.get("name", ""), "policy": f.get("policy") or "require"}
+                      for f in cpu.get("features") or []]
+    grace = tmpl.get("terminationGracePeriodSeconds")
+    r.termination_grace_seconds = int(grace) if grace is not None else None
+    r.reserved_memory_gib = _reserved_memory_gib(meta, dom, lim)
+    r.panic_devices = [p.get("model", "") for p in dev.get("panicDevices") or []]
     r.dedicated_cpu = bool(cpu.get("dedicatedCpuPlacement"))
     r.numa = "numa" in cpu
     r.io_threads_policy = dom.get("ioThreadsPolicy", "")
@@ -139,7 +167,8 @@ def _vm_record(vm: dict, vmi: Optional[dict], config: dict) -> VMRecord:
     r.multiqueue = bool(dev.get("networkInterfaceMultiqueue"))
     for d in dev.get("disks") or []:
         kind = next((k for k in ("disk", "cdrom", "lun") if k in d), "disk")
-        r.disks.append({"name": d.get("name"), "kind": kind, "bus": (d.get(kind) or {}).get("bus", "virtio")})
+        r.disks.append({"name": d.get("name"), "kind": kind, "bus": (d.get(kind) or {}).get("bus", "virtio"),
+                        "cache": d.get("cache", ""), "error_policy": d.get("errorPolicy", "")})
     r.cpu_limit = parse_cpu(lim["cpu"]) if "cpu" in lim else None
     r.cpu_request = parse_cpu(req["cpu"]) if "cpu" in req else None
     r.qos_class = status.get("qosClass", "")
@@ -170,6 +199,9 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
     for kv in snap.objects.get("KubeVirt", []):
         mig = ((kv.get("spec") or {}).get("configuration") or {}).get("migrations") or {}
         c.migration_bandwidth = str(mig["bandwidthPerMigration"]) if "bandwidthPerMigration" in mig else ""
+        c.default_cpu_model = ((kv.get("spec") or {}).get("configuration") or {}).get("cpuModel") or ""
+    if "Setting" in snap.objects:
+        c.migration_network = ""
     for s in snap.objects.get("Setting", []):
         name, value = s["metadata"]["name"], s.get("value") or s.get("default") or ""
         if name == "overcommit-config" and value:
@@ -179,6 +211,10 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
                 pass
         if name == "server-version":
             c.version = value
+        if name == "vm-migration-network":
+            c.migration_network = value
+        if name == "default-vm-termination-grace-period-seconds" and str(value).strip().isdigit():
+            c.default_grace_seconds = int(value)
     return c
 
 
@@ -201,6 +237,10 @@ def build_model(snap: Snapshot, config: dict):
             r.os_family = "windows" if os_["id"] == "mswindows" else "linux"
         if os_.get("prettyName") and not r.os_name:
             r.os_name = os_["prettyName"]
+        if not r.os_version_id:
+            r.os_version_id = str(os_.get("versionId") or "")
+        if not r.os_kernel_release:
+            r.os_kernel_release = str(os_.get("kernelRelease") or "")
         _classify_dc(r, config)
     vms.sort(key=lambda v: v.key)
     return vms, _cluster(snap)

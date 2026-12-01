@@ -275,3 +275,27 @@ def test_unknown_config_key_is_a_warning_not_a_print(capsys):
     with pytest.warns(UserWarning, match="unknown_key"):
         audit(bundle=FIXTURE, config={"unknown_key": 1})
     assert capsys.readouterr().err == ""
+
+
+NEW_VM_FIELDS = ("os_version_id", "os_kernel_release", "cpu_features", "termination_grace_seconds",
+                 "reserved_memory_gib", "panic_devices")
+NEW_FACT_FIELDS = ("default_cpu_model", "default_grace_seconds", "migration_network")
+
+
+def test_a_0_2_0_report_without_the_0_3_0_fields_reads_with_defaults():
+    d = audit(bundle=FIXTURE).to_dict()
+    c = d["clusters"][0]
+    for v in c["vms"]:
+        for k in NEW_VM_FIELDS:
+            v.pop(k)
+        for disk in v["disks"]:
+            disk.pop("cache"), disk.pop("error_policy")
+    for k in NEW_FACT_FIELDS:
+        c["cluster"].pop(k)
+    old = AuditResult.from_dict(d)
+    vm = old.clusters[0].vms[0]
+    assert vm.cpu_features == [] and vm.panic_devices == [] and vm.os_kernel_release == ""
+    assert vm.termination_grace_seconds is None and vm.reserved_memory_gib is None
+    facts = old.clusters[0].cluster
+    assert facts.default_cpu_model is None and facts.default_grace_seconds is None and facts.migration_network is None
+    json.dumps(old.to_dict(), allow_nan=False)

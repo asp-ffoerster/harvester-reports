@@ -208,3 +208,63 @@ def test_guest_osinfo_mswindows_id_fallback_means_windows():
     snap.guest[("ns", "app")] = {"osinfo": {"os": {"id": "mswindows"}}}
     vms, _ = build_model(snap, DEFAULTS)
     assert vms[0].os_family == "windows"
+
+
+def test_new_vm_fields_are_normalised():
+    vm = {"metadata": {"namespace": "ns", "name": "w", "labels": {"harvesterhci.io/os": "windows"},
+                       "annotations": {"harvesterhci.io/reservedMemory": "512Mi"}},
+          "spec": {"template": {"spec": {
+              "terminationGracePeriodSeconds": 3600,
+              "domain": {
+                  "cpu": {"cores": 2, "features": [{"name": "vmx", "policy": "disable"}, {"name": "invtsc"}]},
+                  "memory": {"guest": "16Gi"},
+                  "resources": {"limits": {"memory": "17Gi"}},
+                  "devices": {"panicDevices": [{"model": "hyperv"}],
+                              "disks": [{"name": "d", "disk": {"bus": "virtio"}, "cache": "writeback",
+                                         "errorPolicy": "report"}]}}}}}}
+    vmi = {"metadata": {"namespace": "ns", "name": "w"},
+           "status": {"guestOSInfo": {"id": "mswindows", "prettyName": "Windows Server 2025 Standard",
+                                      "versionId": "2022", "kernelRelease": "26100"}}}
+    vms, _ = build_model(_snap_with_vm(vm, vmi), DEFAULTS)
+    r = vms[0]
+    assert r.os_version_id == "2022" and r.os_kernel_release == "26100"
+    assert r.cpu_features == [{"name": "vmx", "policy": "disable"}, {"name": "invtsc", "policy": "require"}]
+    assert r.termination_grace_seconds == 3600
+    assert r.reserved_memory_gib == 1  # limit minus guest: what the Harvester mutator applied
+    assert r.panic_devices == ["hyperv"]
+    assert r.disks[0]["cache"] == "writeback" and r.disks[0]["error_policy"] == "report"
+
+
+def test_reserved_memory_falls_back_to_the_annotation_then_unknown():
+    def rec(meta_extra, domain):
+        vm = {"metadata": dict({"namespace": "ns", "name": "w"}, **meta_extra),
+              "spec": {"template": {"spec": {"domain": domain}}}}
+        return build_model(_snap_with_vm(vm), DEFAULTS)[0][0]
+    ann = {"annotations": {"harvesterhci.io/reservedMemory": "256Mi"}}
+    assert rec(ann, {"resources": {"limits": {"memory": "8Gi"}}}).reserved_memory_gib == 0.25
+    assert rec({}, {"resources": {"limits": {"memory": "8Gi"}}}).reserved_memory_gib is None
+    assert rec({}, {}).reserved_memory_gib is None
+
+
+def test_guest_osinfo_fills_the_version_fields():
+    vm = {"metadata": {"namespace": "ns", "name": "app"}, "spec": {"template": {"spec": {}}}}
+    snap = _snap_with_vm(vm)
+    snap.guest[("ns", "app")] = {"osinfo": {"os": {"id": "mswindows", "versionId": "11", "kernelRelease": "22631"}}}
+    r = build_model(snap, DEFAULTS)[0][0]
+    assert r.os_version_id == "11" and r.os_kernel_release == "22631"
+
+
+def test_new_cluster_facts():
+    snap = Snapshot(source="test")
+    _, c = build_model(snap, DEFAULTS)
+    assert c.default_cpu_model is None and c.default_grace_seconds is None and c.migration_network is None
+    snap.add("KubeVirt", [{"metadata": {"name": "kubevirt"}, "spec": {"configuration": {"cpuModel": "Skylake-Server"}}}])
+    snap.add("Setting", [{"metadata": {"name": "default-vm-termination-grace-period-seconds"}, "default": "120"}])
+    _, c = build_model(snap, DEFAULTS)
+    assert c.default_cpu_model == "Skylake-Server"
+    assert c.default_grace_seconds == 120
+    assert c.migration_network == ""  # settings read, vm-migration-network absent
+    snap.objects["KubeVirt"] = [{"metadata": {"name": "kubevirt"}, "spec": {}}]
+    snap.objects["Setting"].append({"metadata": {"name": "vm-migration-network"}, "value": '{"vlan": 100}'})
+    _, c = build_model(snap, DEFAULTS)
+    assert c.default_cpu_model == "" and c.migration_network == '{"vlan": 100}'
