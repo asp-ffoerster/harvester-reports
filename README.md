@@ -104,8 +104,9 @@ vCPU delay, RX drops) are reported as "not evaluable" instead of pass or finding
   queries only.
 - `--config FILE`: overrides default thresholds (domain controller name patterns and minimum
   sizing, large VM thresholds, the memory above which single-stream migration is reported, the
-  minimum Windows shutdown grace period, latest known VMDP driver versions, metric warning
-  thresholds); see
+  minimum Windows shutdown grace period, latest known VMDP driver versions, the maximum backup
+  age, snapshot age and count, the lowest acceptable Longhorn minimal available storage
+  percentage, metric warning thresholds); see
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
 
@@ -139,6 +140,7 @@ needs a guest or VM restart.
 | ID | Title | Severity | Reference |
 |----|-------|----------|-----------|
 | `AGENT-MISSING` | Guest agent not connected | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
+| `BACKUP-COVERAGE` | VM disks without a recent backup | warning | [link](https://docs.harvesterhci.io/v1.8/vm/backup-restore) |
 | `CLUSTER-N1-HEADROOM` | Not enough room to absorb the loss of the busiest node | warning | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `CPU-LIMIT-EQ-VCPU` | CPU limit equal to the vCPU count | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
 | `CPU-MODEL-NOT-PORTABLE` | CPU model that limits live migration | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
@@ -146,6 +148,7 @@ needs a guest or VM restart.
 | `DC-RESTORE-ROLLBACK` | Domain controller restored from a VM snapshot or backup rolls back AD | info | [link](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/get-started/virtual-dc/virtualized-domain-controllers-hyper-v) |
 | `DC-SIZING` | Undersized domain controller | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
 | `DISK-CACHE-POLICY` | Disk cache or error policy deviating from the safe defaults | warning | [link](https://kubevirt.io/user-guide/storage/disks_and_volumes/) |
+| `DISK-FILESYSTEM-MODE` | VM disk on a Filesystem-mode volume | info | [link](https://kubevirt.io/user-guide/storage/disks_and_volumes/) |
 | `DRIVER-MIX` | Mixed guest driver versions | info | [link](https://github.com/SUSE/vmdp/releases) |
 | `DRIVER-OUTDATED` | Guest driver older than the latest known release | info | [link](https://github.com/SUSE/vmdp/releases) |
 | `EVICTION-STRATEGY-NONE` | VM shut down instead of migrated during node maintenance | warning | [link](https://kubevirt.io/user-guide/cluster_admin/node_maintenance/) |
@@ -153,6 +156,7 @@ needs a guest or VM restart.
 | `HW-EMULATED-NIC` | Emulated network card | critical | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
 | `INVTSC-WINDOWS` | Invariant TSC required on a Windows VM | warning | [link](https://bugzilla.redhat.com/show_bug.cgi?id=2100054) |
 | `LARGE-VM-PLACEMENT` | Large VM without dedicated CPU placement | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
+| `LONGHORN-REDUNDANCY` | Longhorn volume or setting with weak redundancy | warning | [link](https://longhorn.io/docs/latest/references/settings/) |
 | `MET-CPU-THROTTLE` | Compute container CPU throttling (measured) | warning | |
 | `MET-RX-DROPS` | Packets dropped towards the guest (measured) | info | |
 | `MET-VCPU-DELAY` | vCPU waiting for host CPU (measured) | warning | |
@@ -162,8 +166,10 @@ needs a guest or VM restart.
 | `MIGRATION-SINGLE-STREAM` | Large VM migrated over a single stream | info | [link](https://kubevirt.io/user-guide/compute/live_migration/) |
 | `NAD-CONTAINER-IF` | Bridge network without disableContainerInterface | warning | [link](https://github.com/harvester/harvester/issues/10653) |
 | `NET-SINGLE-QUEUE` | Single network queue on a multi-vCPU VM | info | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
+| `NO-STORAGE-NETWORK` | Longhorn without a dedicated storage network | warning | [link](https://docs.harvesterhci.io/v1.8/advanced/storagenetwork) |
 | `NODE-OVERCOMMIT` | Host overcommit above thresholds | info | |
 | `PANIC-DEVICE` | Hyper-V panic device on a Windows VM | warning | [link](https://www.qemu.org/docs/master/system/i386/hyperv.html) |
+| `SNAPSHOT-ACCUMULATION` | Old or numerous VM snapshots | info | [link](https://docs.harvesterhci.io/v1.8/vm/backup-restore) |
 | `UPGRADE-MIGRATION-FAILURE-POLICY` | Upgrade policy for VMs that cannot be migrated | info | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
 | `VM-MIGRATION-TARGETS` | Running VM with fewer than two migration targets | critical | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
 | `VM-NOT-MIGRATABLE` | Running VM that cannot live migrate | critical | [link](https://kubevirt.io/user-guide/compute/live_migration/) |
@@ -223,6 +229,14 @@ Where some rules get their data:
   memory info. `WIN-TPM-NOT-PERSISTENT` needs the Windows version (build 20348 or later, or the
   name) and is not evaluable without it. `WIN-SQL-*` cannot see whether SQL Server is installed:
   they flag Windows VMs whose topology would limit or block it.
+- The storage rules follow each VM disk through its volume claim to the storage class and, for
+  Longhorn, to the Longhorn volume (replica count, robustness); CD-ROMs are ignored.
+  `BACKUP-COVERAGE` and `SNAPSHOT-ACCUMULATION` measure ages from the capture time (the time in
+  the support bundle name, or the time of the live read) using Harvester `VirtualMachineBackup`
+  objects; a bundle without the backup file but with other `harvesterhci.io` files means no
+  backup. Longhorn's own per-volume snapshot count is not read (it needs the Longhorn snapshot
+  objects), so `snapshot-max-count` is only cited. The Longhorn rule is not evaluable when the
+  Longhorn resources were not collected.
 - Some findings carry a severity different from their rule's (for example one migration target
   is a warning under a critical rule): the finding severity is the one counted in the KPIs.
 

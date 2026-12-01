@@ -7,3 +7,7 @@ vmdp_latest:
   SUSE Block Driver: 2.6.0.24
 large_vm_migration_memory_gib: 32
 windows_min_grace_seconds: 3600
+backup_max_age_days: 7
+snapshot_max_age_days: 30
+snapshot_max_count: 10
+longhorn_min_available_percentage: 10

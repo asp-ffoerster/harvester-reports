@@ -32,6 +32,13 @@ def findings(cluster, rule_id):
     ("WIN-SQL-64LP-NUMA", {"demo/win-sql": "critical"}),
     ("WIN-TPM-NOT-PERSISTENT", {"demo/win-dc01": "info", "demo/win-modern": "info"}),
     ("WIN-LEFTOVER-DEVICES", {"demo/win-sql": "info"}),
+    ("BACKUP-COVERAGE", {"demo/win-dc01": "warning", "demo/win-modern": "warning", "demo/linux-app": "info",
+                         "demo/win-sql": "info", "settings/csi-driver-config": "warning"}),
+    ("SNAPSHOT-ACCUMULATION", {"demo/win-dc01": "info"}),
+    ("LONGHORN-REDUNDANCY", {"demo/win-dc01": "warning", "demo/win-modern": "critical",
+                             "longhorn/replica-soft-anti-affinity": "warning"}),
+    ("NO-STORAGE-NETWORK", {"settings/storage-network": "warning"}),
+    ("DISK-FILESYSTEM-MODE", {"demo/win-sql": "info"}),
 ])
 def test_fixture_findings(cluster, rule_id, expected):
     assert findings(cluster, rule_id) == expected

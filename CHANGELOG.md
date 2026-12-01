@@ -32,6 +32,12 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 - Windows and SQL Server rules: `WIN-MEMORY-HOTPLUG-NO-DRIVER` (VMDP has no virtio-mem driver;
   critical when memory was hot-added), `WIN-SQL-SOCKET-LIMIT`, `WIN-SQL-64LP-NUMA`,
   `WIN-TPM-NOT-PERSISTENT`, `WIN-LEFTOVER-DEVICES`.
+- Storage, backup and Longhorn rules: `BACKUP-COVERAGE` (backup target, recent ready backup of
+  Longhorn disks, non-Longhorn disks, `csi-driver-config` entries), `SNAPSHOT-ACCUMULATION`,
+  `LONGHORN-REDUNDANCY` (single replica, critical for the root disk; degraded or faulted volumes;
+  Longhorn settings), `NO-STORAGE-NETWORK`, `DISK-FILESYSTEM-MODE`. New thresholds
+  `backup_max_age_days` (7), `snapshot_max_age_days` (30), `snapshot_max_count` (10) and
+  `longhorn_min_available_percentage` (10).
 
 ### Changed
 
