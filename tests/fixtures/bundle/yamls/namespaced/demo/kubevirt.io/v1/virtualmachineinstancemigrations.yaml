@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: List
+items:
+- metadata: {name: linux-app-mig1, namespace: demo}
+  spec: {vmiName: linux-app}
+  status: {phase: Failed}
+- metadata: {name: linux-app-mig2, namespace: demo}
+  spec: {vmiName: linux-app}
+  status: {phase: Failed}
+- metadata: {name: win-dc01-mig1, namespace: demo}
+  spec: {vmiName: win-dc01}
+  status: {phase: Succeeded}

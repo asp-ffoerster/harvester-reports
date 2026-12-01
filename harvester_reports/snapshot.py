@@ -1,10 +1,33 @@
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 KINDS = (
     "VirtualMachine", "VirtualMachineInstance", "NetworkAttachmentDefinition",
     "Node", "Setting", "KubeVirt",
+    # 0.4.0
+    "VirtualMachineInstanceMigration", "PersistentVolumeClaim", "StorageClass", "VirtualMachineBackup",
+    "LonghornVolume", "LonghornSetting", "VlanConfig", "ClusterNetwork", "LauncherPod",
 )
+
+# Only these fields of a virt-launcher pod are kept (never its containers, env or volumes).
+LAUNCHER_LABELS = ("vm.kubevirt.io/name", "kubevirt.io/created-by")
+
+
+def slim_launcher_pod(pod: dict) -> dict:
+    """Reduce a virt-launcher pod to what the scheduling rules need: name, namespace, VM label,
+    node, nodeSelector, required node affinity and phase."""
+    meta, spec = pod.get("metadata") or {}, pod.get("spec") or {}
+    labels = meta.get("labels") or {}
+    required = (((spec.get("affinity") or {}).get("nodeAffinity") or {})
+                .get("requiredDuringSchedulingIgnoredDuringExecution") or {})
+    return {
+        "metadata": {"name": meta.get("name", ""), "namespace": meta.get("namespace", ""),
+                     "labels": {k: str(labels[k]) for k in LAUNCHER_LABELS if k in labels}},
+        "spec": {"nodeName": spec.get("nodeName", ""),
+                 "nodeSelector": {str(k): str(v) for k, v in (spec.get("nodeSelector") or {}).items()},
+                 "nodeSelectorTerms": required.get("nodeSelectorTerms") or []},
+        "status": {"phase": (pod.get("status") or {}).get("phase", "")},
+    }
 
 
 @dataclass
@@ -14,6 +37,10 @@ class Snapshot:
     objects: Dict[str, List[dict]] = field(default_factory=dict)
     guest: Dict[Tuple[str, str], dict] = field(default_factory=dict)
     errors: List[dict] = field(default_factory=list)  # structured errors, see errors.py
+    # kinds known to have been read, even when they had no object (a bundle omits empty lists)
+    collected: Set[str] = field(default_factory=set)
+    collected_at: Optional[str] = None  # ISO UTC time of the capture when known
 
     def add(self, kind: str, items: List[dict]) -> None:
         self.objects.setdefault(kind, []).extend(items)
+        self.collected.add(kind)

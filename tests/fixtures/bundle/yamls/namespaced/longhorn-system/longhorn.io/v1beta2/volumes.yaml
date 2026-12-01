@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: List
+items:
+- metadata: {name: pvc-dc01-root, namespace: longhorn-system}
+  spec: {numberOfReplicas: 3}
+  status: {robustness: degraded, state: attached}
+- metadata: {name: pvc-modern-root, namespace: longhorn-system}
+  spec: {numberOfReplicas: 1}
+  status: {robustness: healthy, state: attached}

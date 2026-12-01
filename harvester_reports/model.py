@@ -16,6 +16,14 @@ UNITS = {
 UNIT_SUFFIXES = ("Ki", "Mi", "Gi", "Ti", "Pi", "Ei", "k", "K", "M", "G", "T", "P", "E", "m")
 CPU_UNITS = {"n": 1e-9, "u": 1e-6, "m": 1e-3}
 VMWARE_OUI = ("00:50:56", "00:0c:29", "00:05:69")
+# Harvester settings copied into the facts; backup-target is reduced to a boolean (it can carry
+# credentials) and no other setting value is kept.
+SETTINGS_KEPT = ("upgrade-config", "storage-network", "vm-force-reset-policy", "auto-rotate-rke2-certs",
+                 "ntp-servers", "csi-driver-config")
+LONGHORN_SETTINGS_KEPT = ("replica-soft-anti-affinity", "storage-minimal-available-percentage",
+                          "replica-auto-balance", "snapshot-max-count", "default-replica-count")
+LONGHORN_DRIVER = "driver.longhorn.io"
+DEFAULT_MTU = 1500
 
 
 def parse_quantity_gib(q) -> float:
@@ -78,6 +86,28 @@ class VMRecord:
     vmi_termination_grace_seconds: Optional[int] = None  # VMI spec value: what is actually in effect while running
     reserved_memory_gib: Optional[float] = None  # limits.memory - guest memory, else the annotation
     panic_devices: List[str] = field(default_factory=list)  # models
+    # 0.4.0: runtime state (None = unknown, e.g. VM not running or kind not collected)
+    printable_status: str = ""
+    paused_reason: str = ""  # reason of the VMI Paused condition when paused
+    live_migratable: Optional[bool] = None
+    not_migratable_reason: str = ""
+    outdated_launcher: Optional[bool] = None
+    restart_required: bool = False
+    run_strategy: str = ""
+    running_field: Optional[bool] = None  # deprecated spec.running
+    failed_migrations: Optional[int] = None  # failed VMIMs kept by KubeVirt; None = kind not collected
+    last_migration_failure: str = ""
+    memory_max_guest_gib: Optional[float] = None
+    memory_at_boot_gib: Optional[float] = None
+    memory_current_gib: Optional[float] = None
+    memory_requested_gib: Optional[float] = None
+    hot_memory_change: bool = False
+    tpm: str = ""  # "" none, "ephemeral", "persistent"
+    secure_boot: bool = False
+    inputs: List[dict] = field(default_factory=list)  # {"type", "bus"}
+    launcher_node_selector: Optional[Dict[str, str]] = None  # running virt-launcher pod
+    launcher_affinity: Optional[List[List[dict]]] = None  # required nodeSelectorTerms
+    backups: Optional[List[dict]] = None  # VirtualMachineBackup {"name", "type", "ready", "created"}
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -98,6 +128,15 @@ class ClusterFacts:
     migration_network: Optional[str] = None  # vm-migration-network; "" = empty or absent, None = not read
     additional_guest_memory_overhead_ratio: Optional[float] = None  # None = absent/unreadable; see settings_read
     settings_read: bool = False  # "Setting" kind was collected at all, see WIN-RESERVED-MEMORY
+    # 0.4.0
+    collected: List[str] = field(default_factory=list)  # kinds read, even when empty
+    collected_at: Optional[str] = None  # capture time (bundle name or live read), ISO UTC
+    default_eviction_strategy: Optional[str] = None  # KubeVirt evictionStrategy; "" unset, None not read
+    harvester_settings: Dict[str, str] = field(default_factory=dict)  # SETTINGS_KEPT, value or default
+    backup_target_set: Optional[bool] = None  # None = settings not read; the value is never kept
+    longhorn_settings: Dict[str, str] = field(default_factory=dict)  # LONGHORN_SETTINGS_KEPT
+    vlanconfigs: List[dict] = field(default_factory=list)  # {"name", "cluster_network", "mtu"}
+    cluster_networks: List[str] = field(default_factory=list)
 
 
 def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:
@@ -170,10 +209,18 @@ def _vm_record(vm: dict, vmi: Optional[dict], config: dict) -> VMRecord:
         r.nics.append({"name": i.get("name"), "model": i.get("model", "virtio"),
                        "network": nets.get(i.get("name"), ""), "mac": i.get("macAddress", "")})
     r.multiqueue = bool(dev.get("networkInterfaceMultiqueue"))
+    volumes = {v.get("name"): v for v in tmpl.get("volumes") or []}
     for d in dev.get("disks") or []:
         kind = next((k for k in ("disk", "cdrom", "lun") if k in d), "disk")
+        vol = volumes.get(d.get("name")) or {}
+        source = next((k for k in vol if k != "name"), "")
+        claim = ((vol.get("persistentVolumeClaim") or {}).get("claimName")
+                 or (vol.get("dataVolume") or {}).get("name") or "")
         r.disks.append({"name": d.get("name"), "kind": kind, "bus": (d.get(kind) or {}).get("bus", "virtio"),
-                        "cache": d.get("cache", ""), "error_policy": d.get("errorPolicy", "")})
+                        "cache": d.get("cache", ""), "error_policy": d.get("errorPolicy", ""),
+                        "boot_order": d.get("bootOrder"), "source": source, "claim": claim,
+                        "storage_class": None, "provisioner": None, "volume_mode": None,
+                        "replicas": None, "robustness": None})
     r.cpu_limit = parse_cpu(lim["cpu"]) if "cpu" in lim else None
     r.cpu_request = parse_cpu(req["cpu"]) if "cpu" in req else None
     r.qos_class = status.get("qosClass", "")
@@ -185,31 +232,132 @@ def _vm_record(vm: dict, vmi: Optional[dict], config: dict) -> VMRecord:
                                 for c in status.get("conditions") or [])
     r.vmware_origin = any(n["mac"].lower().startswith(VMWARE_OUI) for n in r.nics)
     r.anti_affinity = bool(((tmpl.get("affinity") or {}).get("podAntiAffinity")))
+    _runtime_fields(r, vm, vmi, tmpl, dom, dev)
     return r
+
+
+def _gib_or_none(q) -> Optional[float]:
+    return parse_quantity_gib(q) if q not in (None, "") else None
+
+
+def _condition(conditions, ctype) -> Optional[dict]:
+    return next((c for c in conditions or [] if c.get("type") == ctype), None)
+
+
+def _runtime_fields(r: VMRecord, vm: dict, vmi: dict, tmpl: dict, dom: dict, dev: dict) -> None:
+    spec, vm_status = vm.get("spec") or {}, vm.get("status") or {}
+    status = vmi.get("status") or {}
+    conditions = status.get("conditions") or []
+    r.printable_status = str(vm_status.get("printableStatus") or "")
+    restart = _condition(vm_status.get("conditions"), "RestartRequired")
+    r.restart_required = bool(restart and restart.get("status") == "True")
+    r.run_strategy = str(spec.get("runStrategy") or "")
+    r.running_field = spec["running"] if isinstance(spec.get("running"), bool) else None
+    paused = _condition(conditions, "Paused")
+    if paused and paused.get("status") == "True":
+        r.paused_reason = str(paused.get("reason") or "Paused")
+    if r.running:
+        lm = _condition(conditions, "LiveMigratable")
+        if lm is not None:
+            r.live_migratable = lm.get("status") == "True"
+            if not r.live_migratable:
+                r.not_migratable_reason = ": ".join(x for x in (lm.get("reason"), lm.get("message")) if x)
+        r.outdated_launcher = "kubevirt.io/outdatedLauncherImage" in ((vmi.get("metadata") or {}).get("labels") or {})
+    hot = _condition(conditions, "HotMemoryChange")
+    r.hot_memory_change = bool(hot and hot.get("status") == "True")
+    mig = status.get("migrationState") or {}
+    if mig.get("failed"):
+        r.last_migration_failure = str(mig.get("failureReason") or "failed")
+    vmi_mem = (((vmi.get("spec") or {}).get("domain") or {}).get("memory") or {})
+    r.memory_max_guest_gib = _gib_or_none(vmi_mem.get("maxGuest") or (dom.get("memory") or {}).get("maxGuest"))
+    mem = status.get("memory") or {}
+    r.memory_at_boot_gib = _gib_or_none(mem.get("guestAtBoot"))
+    r.memory_current_gib = _gib_or_none(mem.get("guestCurrent"))
+    r.memory_requested_gib = _gib_or_none(mem.get("guestRequested"))
+    tpm = dev.get("tpm")
+    if isinstance(tpm, dict) and tpm.get("enabled") is not False:
+        r.tpm = "persistent" if tpm.get("persistent") else "ephemeral"
+    efi = ((dom.get("firmware") or {}).get("bootloader") or {}).get("efi")
+    r.secure_boot = isinstance(efi, dict) and efi.get("secureBoot", True) is not False
+    r.inputs = [{"type": i.get("type", ""), "bus": i.get("bus", "")} for i in dev.get("inputs") or []]
+
+
+def _node(n: dict) -> dict:
+    meta, spec, status = n.get("metadata") or {}, n.get("spec") or {}, n.get("status") or {}
+    cap, alloc = status.get("capacity") or {}, status.get("allocatable") or {}
+    info = status.get("nodeInfo") or {}
+    ready = _condition(status.get("conditions"), "Ready")
+    return {"name": meta["name"], "cpu": parse_cpu(cap.get("cpu", 0)),
+            "memory_gib": parse_quantity_gib(cap.get("memory", "0")),
+            "alloc_cpu": parse_cpu(alloc["cpu"]) if "cpu" in alloc else None,
+            "alloc_memory_gib": parse_quantity_gib(alloc["memory"]) if "memory" in alloc else None,
+            "labels": {str(k): str(v) for k, v in (meta.get("labels") or {}).items()},
+            "ready": None if ready is None else ready.get("status") == "True",
+            "unschedulable": bool(spec.get("unschedulable")),
+            "maintenance": str((meta.get("annotations") or {}).get("harvesterhci.io/maintain-status") or ""),
+            "kernel": str(info.get("kernelVersion") or ""), "os_image": str(info.get("osImage") or "")}
+
+
+def _json_or_none(value):
+    try:
+        return json.loads(value) if value else None
+    except ValueError:
+        return None
+
+
+def _backup_target_set(value: str) -> bool:
+    conf = _json_or_none(value)
+    if isinstance(conf, dict):
+        return bool(str(conf.get("endpoint") or "").strip())
+    return bool(str(value or "").strip())
+
+
+def _int_or(value, default):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def _cluster(snap: Snapshot) -> ClusterFacts:
     c = ClusterFacts(errors=list(snap.errors), vmi_read="VirtualMachineInstance" in snap.objects,
                       settings_read="Setting" in snap.objects)
+    c.collected = sorted(snap.collected | set(snap.objects))
+    c.collected_at = snap.collected_at
     for n in snap.objects.get("Node", []):
-        cap = (n.get("status") or {}).get("capacity") or {}
-        c.nodes.append({"name": n["metadata"]["name"], "cpu": parse_cpu(cap.get("cpu", 0)),
-                        "memory_gib": parse_quantity_gib(cap.get("memory", "0"))})
+        c.nodes.append(_node(n))
     for nad in snap.objects.get("NetworkAttachmentDefinition", []):
-        try:
-            conf = json.loads((nad.get("spec") or {}).get("config") or "{}")
-        except ValueError:
-            conf = {}
+        conf = _json_or_none((nad.get("spec") or {}).get("config") or "{}")
+        conf = conf if isinstance(conf, dict) else {}
+        labels = nad["metadata"].get("labels") or {}
         c.nads.append({"namespace": nad["metadata"].get("namespace", ""), "name": nad["metadata"]["name"],
-                       "type": conf.get("type", ""), "disable_container_interface": conf.get("disableContainerInterface")})
+                       "type": conf.get("type", ""), "disable_container_interface": conf.get("disableContainerInterface"),
+                       "mtu": _int_or(conf.get("mtu"), None),
+                       "cluster_network": str(labels.get("network.harvesterhci.io/clusternetwork") or "")})
     for kv in snap.objects.get("KubeVirt", []):
-        mig = ((kv.get("spec") or {}).get("configuration") or {}).get("migrations") or {}
+        conf = (kv.get("spec") or {}).get("configuration") or {}
+        mig = conf.get("migrations") or {}
         c.migration_bandwidth = str(mig["bandwidthPerMigration"]) if "bandwidthPerMigration" in mig else ""
-        c.default_cpu_model = ((kv.get("spec") or {}).get("configuration") or {}).get("cpuModel") or ""
+        c.default_cpu_model = conf.get("cpuModel") or ""
+        c.default_eviction_strategy = str(conf.get("evictionStrategy") or "")
+    for vc in snap.objects.get("VlanConfig", []):
+        spec = vc.get("spec") or {}
+        mtu = (((spec.get("uplink") or {}).get("linkAttributes") or {}).get("mtu"))
+        c.vlanconfigs.append({"name": vc["metadata"]["name"], "cluster_network": str(spec.get("clusterNetwork") or ""),
+                              "mtu": _int_or(mtu, DEFAULT_MTU) or DEFAULT_MTU})
+    c.cluster_networks = sorted(cn["metadata"]["name"] for cn in snap.objects.get("ClusterNetwork", []))
+    for s in snap.objects.get("LonghornSetting", []):
+        if s["metadata"]["name"] in LONGHORN_SETTINGS_KEPT:
+            c.longhorn_settings[s["metadata"]["name"]] = str(s.get("value") if s.get("value") is not None else "")
     if c.settings_read:
         c.migration_network = ""
+        c.backup_target_set = False
     for s in snap.objects.get("Setting", []):
         name, value = s["metadata"]["name"], s.get("value") or s.get("default") or ""
+        if name in SETTINGS_KEPT:
+            c.harvester_settings[name] = str(value)
+        if name == "backup-target":
+            c.backup_target_set = _backup_target_set(value)
         if name == "overcommit-config" and value:
             try:
                 c.overcommit = json.loads(value)
@@ -227,6 +375,75 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
             except ValueError:
                 pass  # unreadable: left at None, the per-VM reserved-memory logic applies
     return c
+
+
+def _ns_name(o: dict) -> Tuple[str, str]:
+    meta = o.get("metadata") or {}
+    return (meta.get("namespace", ""), meta.get("name", ""))
+
+
+def _resolve_storage(vms, snap: Snapshot) -> None:
+    if "PersistentVolumeClaim" not in snap.collected:
+        return
+    pvcs = {_ns_name(p): p for p in snap.objects.get("PersistentVolumeClaim", [])}
+    classes = {sc["metadata"]["name"]: sc for sc in snap.objects.get("StorageClass", [])}
+    lh = {v["metadata"]["name"]: v for v in snap.objects.get("LonghornVolume", [])}
+    for r in vms:
+        for d in r.disks:
+            pvc = pvcs.get((r.namespace, d["claim"])) if d["claim"] else None
+            if pvc is None:
+                continue
+            spec = pvc.get("spec") or {}
+            sc = classes.get(spec.get("storageClassName") or "") or {}
+            d["storage_class"] = spec.get("storageClassName") or ""
+            d["volume_mode"] = spec.get("volumeMode") or "Filesystem"
+            d["provisioner"] = sc.get("provisioner") if sc else None
+            vol = lh.get(spec.get("volumeName") or "")
+            if vol is not None:
+                d["replicas"] = _int_or((vol.get("spec") or {}).get("numberOfReplicas"), None)
+                d["robustness"] = str((vol.get("status") or {}).get("robustness") or "")
+            elif d["provisioner"] == LONGHORN_DRIVER:
+                d["replicas"] = _int_or((sc.get("parameters") or {}).get("numberOfReplicas"), None)
+
+
+def _attach_runtime_objects(vms, vmis, snap: Snapshot) -> None:
+    failed = {}
+    for m in snap.objects.get("VirtualMachineInstanceMigration", []):
+        if (m.get("status") or {}).get("phase") == "Failed":
+            key = ((m.get("metadata") or {}).get("namespace", ""), (m.get("spec") or {}).get("vmiName", ""))
+            failed[key] = failed.get(key, 0) + 1
+    pods = {}
+    for p in snap.objects.get("LauncherPod", []):
+        meta = p.get("metadata") or {}
+        key = (meta.get("namespace", ""), (meta.get("labels") or {}).get("vm.kubevirt.io/name", ""))
+        pods.setdefault(key, []).append(p)
+    backups = {}
+    for b in snap.objects.get("VirtualMachineBackup", []):
+        meta, spec, status = b.get("metadata") or {}, b.get("spec") or {}, b.get("status") or {}
+        key = (meta.get("namespace", ""), (spec.get("source") or {}).get("name", ""))
+        backups.setdefault(key, []).append({
+            "name": meta.get("name", ""), "type": spec.get("type") or "backup",
+            "ready": bool(status.get("readyToUse")),
+            "created": str(status.get("creationTime") or meta.get("creationTimestamp") or "")})
+    for r in vms:
+        if "VirtualMachineInstanceMigration" in snap.collected:
+            r.failed_migrations = failed.get(r.key, 0)
+        if "VirtualMachineBackup" in snap.collected:
+            r.backups = sorted(backups.get(r.key, []), key=lambda b: (b["created"], b["name"]), reverse=True)
+        candidates = pods.get(r.key) or []
+        if r.running and candidates:
+            pod = next((p for p in candidates if (p.get("spec") or {}).get("nodeName") == r.node), None)
+            pod = pod or (candidates[0] if len(candidates) == 1 else None)
+            if pod is not None:
+                spec = pod.get("spec") or {}
+                r.launcher_node_selector = dict(spec.get("nodeSelector") or {})
+                r.launcher_affinity = [
+                    [{"key": e.get("key", ""), "operator": e.get("operator", ""), "values": list(e.get("values") or [])}
+                     for e in term.get("matchExpressions") or []]
+                    + [{"key": e.get("key", ""), "operator": e.get("operator", ""),
+                        "values": list(e.get("values") or []), "field": True}
+                       for e in term.get("matchFields") or []]
+                    for term in spec.get("nodeSelectorTerms") or []]
 
 
 def build_model(snap: Snapshot, config: dict):
@@ -253,5 +470,7 @@ def build_model(snap: Snapshot, config: dict):
         if not r.os_kernel_release:
             r.os_kernel_release = str(os_.get("kernelRelease") or "")
         _classify_dc(r, config)
+    _resolve_storage(vms, snap)
+    _attach_runtime_objects(vms, vmis, snap)
     vms.sort(key=lambda v: v.key)
     return vms, _cluster(snap)

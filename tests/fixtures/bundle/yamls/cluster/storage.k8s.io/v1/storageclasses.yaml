@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: List
+items:
+- metadata: {name: harvester-longhorn}
+  provisioner: driver.longhorn.io
+  parameters: {numberOfReplicas: "3"}
+- metadata: {name: lh-single}
+  provisioner: driver.longhorn.io
+  parameters: {numberOfReplicas: "1"}
+- metadata: {name: ext-csi}
+  provisioner: csi.vendor.example

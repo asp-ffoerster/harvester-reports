@@ -1,0 +1,72 @@
+apiVersion: v1
+items:
+- apiVersion: v1
+  kind: Pod
+  metadata:
+    labels:
+      kubevirt.io: virt-launcher
+      vm.kubevirt.io/name: win-dc01
+    name: virt-launcher-win-dc01-aaaaa
+    namespace: demo
+  spec:
+    containers:
+    - env:
+      - name: FICTITIOUS_ENV
+        value: must-not-be-kept
+      name: compute
+    nodeName: node-a
+    nodeSelector:
+      cpu-model.node.kubevirt.io/Cascadelake-Server: "true"
+      kubevirt.io/schedulable: "true"
+  status:
+    phase: Running
+- apiVersion: v1
+  kind: Pod
+  metadata:
+    labels:
+      kubevirt.io: virt-launcher
+      vm.kubevirt.io/name: linux-app
+    name: virt-launcher-linux-app-bbbbb
+    namespace: demo
+  spec:
+    nodeName: node-a
+    nodeSelector:
+      kubernetes.io/hostname: node-a
+      kubevirt.io/schedulable: "true"
+  status:
+    phase: Running
+- apiVersion: v1
+  kind: Pod
+  metadata:
+    labels:
+      kubevirt.io: virt-launcher
+      vm.kubevirt.io/name: win-modern
+    name: virt-launcher-win-modern-ccccc
+    namespace: demo
+  spec:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+          - matchExpressions:
+            - key: node-labeller.kubevirt.io/obsolete-host-model
+              operator: DoesNotExist
+    nodeName: node-b
+    nodeSelector:
+      kubevirt.io/schedulable: "true"
+  status:
+    phase: Running
+- apiVersion: v1
+  kind: Pod
+  metadata:
+    labels:
+      app: unrelated
+    name: unrelated-pod
+    namespace: demo
+  spec:
+    nodeName: node-b
+  status:
+    phase: Running
+kind: List
+metadata:
+  resourceVersion: ""

@@ -1,11 +1,61 @@
 apiVersion: v1
 kind: List
 items:
-- metadata: {name: node-a}
+- metadata:
+    name: node-a
+    labels:
+      kubernetes.io/hostname: node-a
+      kubevirt.io/schedulable: "true"
+      cpu-model.node.kubevirt.io/Skylake-Server: "true"
+      host-model-cpu.node.kubevirt.io/Skylake-Server: "true"
   status:
     capacity: {cpu: "16", memory: 64Gi}
     allocatable: {cpu: "16", memory: 62Gi}
-- metadata: {name: node-b}
+    conditions:
+    - {type: Ready, status: "True"}
+    nodeInfo: {kernelVersion: 6.12.0-1-default, osImage: Harvester v1.8.2}
+- metadata:
+    name: node-b
+    labels:
+      kubernetes.io/hostname: node-b
+      kubevirt.io/schedulable: "true"
+      network.harvesterhci.io/vmnet: "true"
+      cpu-model.node.kubevirt.io/Skylake-Server: "true"
+      host-model-cpu.node.kubevirt.io/Skylake-Server: "true"
   status:
     capacity: {cpu: "16", memory: 64Gi}
     allocatable: {cpu: "16", memory: 62Gi}
+    conditions:
+    - {type: Ready, status: "True"}
+    nodeInfo: {kernelVersion: 6.12.0-1-default, osImage: Harvester v1.8.2}
+- metadata:
+    name: node-c
+    labels:
+      kubernetes.io/hostname: node-c
+      kubevirt.io/schedulable: "true"
+      network.harvesterhci.io/vmnet: "true"
+      cpu-model.node.kubevirt.io/Skylake-Server: "true"
+      cpu-model.node.kubevirt.io/Cascadelake-Server: "true"
+      host-model-cpu.node.kubevirt.io/Cascadelake-Server: "true"
+  status:
+    capacity: {cpu: "16", memory: 32Gi}
+    allocatable: {cpu: "16", memory: 30Gi}
+    conditions:
+    - {type: Ready, status: "True"}
+    nodeInfo: {kernelVersion: 6.12.0-1-default, osImage: Harvester v1.8.2}
+- metadata:
+    name: node-d
+    labels:
+      kubernetes.io/hostname: node-d
+      kubevirt.io/schedulable: "true"
+      node-labeller.kubevirt.io/obsolete-host-model: Broadwell-noTSX
+    annotations:
+      harvesterhci.io/maintain-status: completed
+  spec:
+    unschedulable: true
+  status:
+    capacity: {cpu: "16", memory: 64Gi}
+    allocatable: {cpu: "16", memory: 62Gi}
+    conditions:
+    - {type: Ready, status: "True"}
+    nodeInfo: {kernelVersion: 6.4.0-1-default, osImage: Harvester v1.7.0}

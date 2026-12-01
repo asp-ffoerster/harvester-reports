@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
+## [0.4.0] - unreleased
+
+### Added
+
+- Data collection for the 0.4.0 rules, live and from a bundle: VM instance migrations,
+  persistent volume claims, storage classes, Harvester VM backups, VLAN configs and cluster
+  networks, Longhorn volumes and settings (optional: absent Longhorn is not an error), and the
+  running virt-launcher pod of each VM, read by label selector and reduced to its scheduling
+  fields (never containers or environment). The RBAC example grants `get`/`list` on them.
+- A kind whose API group is present in a bundle but has no file is now known to be empty (a
+  support bundle omits empty lists), so "no backup" is told apart from "backups not collected".
+- New VM fields (runtime state, migration history, memory hotplug state, TPM and Secure Boot,
+  input devices, launcher scheduling constraints, backups, resolved disk storage) and cluster
+  facts (node labels, readiness and versions, KubeVirt default eviction strategy, selected
+  Harvester and Longhorn settings, VLAN config MTUs, capture time); `backup-target` is reduced to
+  a boolean, its value (which may hold credentials) is never kept.
+
+### Changed
+
+- Bundle loading strips `metadata.managedFields` before parsing and scans the pod files as text,
+  so a large bundle loads faster than in 0.3.0 despite the extra kinds.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added

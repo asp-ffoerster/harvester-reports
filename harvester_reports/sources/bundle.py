@@ -1,21 +1,40 @@
 """Load a Harvester support bundle (directory or zip) into a Snapshot."""
 import os
+import re
 import tempfile
 import zipfile
 
 from harvester_reports.config import YAML_REQUIRED
 from harvester_reports.errors import SourceError, make_error, read_error_reason
-from harvester_reports.snapshot import Snapshot
+from harvester_reports.snapshot import Snapshot, slim_launcher_pod
 
-# file name in a bundle -> (kind, api group directory or None for any)
+# (file name in a bundle, api group directory) -> kind
 FILES = {
-    "virtualmachines.yaml": ("VirtualMachine", "kubevirt.io"),
-    "virtualmachineinstances.yaml": ("VirtualMachineInstance", "kubevirt.io"),
-    "kubevirts.yaml": ("KubeVirt", "kubevirt.io"),
-    "nodes.yaml": ("Node", "v1"),
-    "network-attachment-definitions.yaml": ("NetworkAttachmentDefinition", "k8s.cni.cncf.io"),
-    "settings.yaml": ("Setting", "harvesterhci.io"),
+    ("virtualmachines.yaml", "kubevirt.io"): "VirtualMachine",
+    ("virtualmachineinstances.yaml", "kubevirt.io"): "VirtualMachineInstance",
+    ("kubevirts.yaml", "kubevirt.io"): "KubeVirt",
+    ("nodes.yaml", "v1"): "Node",
+    ("network-attachment-definitions.yaml", "k8s.cni.cncf.io"): "NetworkAttachmentDefinition",
+    ("settings.yaml", "harvesterhci.io"): "Setting",
+    # 0.4.0
+    ("virtualmachineinstancemigrations.yaml", "kubevirt.io"): "VirtualMachineInstanceMigration",
+    ("persistentvolumeclaims.yaml", "v1"): "PersistentVolumeClaim",
+    ("storageclasses.yaml", "storage.k8s.io"): "StorageClass",
+    ("virtualmachinebackups.yaml", "harvesterhci.io"): "VirtualMachineBackup",
+    ("volumes.yaml", "longhorn.io"): "LonghornVolume",
+    ("settings.yaml", "longhorn.io"): "LonghornSetting",
+    ("vlanconfigs.yaml", "network.harvesterhci.io"): "VlanConfig",
+    ("clusternetworks.yaml", "network.harvesterhci.io"): "ClusterNetwork",
+    ("pods.yaml", "v1"): "LauncherPod",
 }
+FILE_NAMES = {name for name, _ in FILES}
+STAMP_RE = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)Z")
+# metadata, spec and status keys kept from a virt-launcher pod (see slim_launcher_pod)
+# metadata.managedFields of a list item in block style: about half of the lines of a bundle file,
+# never used; removed before parsing to halve the YAML load time
+MANAGED_FIELDS_RE = re.compile(r"^    managedFields:\n(?:(?: {5,}|    - ).*\n|\n)*", re.M)
+POD_KEEP = {("metadata", "name"), ("metadata", "namespace"), ("metadata", "labels"),
+            ("spec", "nodeName"), ("spec", "nodeSelector"), ("spec", "affinity"), ("status", "phase")}
 
 
 def _find_yamls(root: str):
@@ -25,41 +44,125 @@ def _find_yamls(root: str):
     return None
 
 
-def _group_of(path: str, yamls: str) -> str:
-    parts = os.path.relpath(path, yamls).split(os.sep)
+def _group_of_parts(parts):
     # cluster/<group>/<version>/<file> or namespaced/<ns>/<group>/<version>/<file>
-    if parts[0] == "cluster":
+    if parts[0] == "cluster" and len(parts) > 1:
         return parts[1]
-    return parts[2]
+    if parts[0] == "namespaced" and len(parts) > 2:
+        return parts[2]
+    return None
 
 
-def _load_dir(root: str) -> Snapshot:
+def _group_of(path: str, yamls: str) -> str:
+    return _group_of_parts(os.path.relpath(path, yamls).split(os.sep))
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _slim_item_text(lines):
+    """Keep only the POD_KEEP blocks of one list item written in block style (2-space indent)."""
+    kept, top, sub = [], None, None
+    for line in lines:
+        ind = _indent(line)
+        if line.strip() and ind == 2:
+            top, sub = line.strip().rstrip(":").split(":")[0], None
+            if top in ("metadata", "spec", "status"):
+                kept.append(line[2:].split(":")[0] + ":")
+            continue
+        if line.strip() and ind == 4 and not line.lstrip().startswith("- "):
+            sub = line.strip().split(":")[0]
+        if (top, sub) in POD_KEEP:
+            kept.append(line[2:])
+    return "\n".join(kept)
+
+
+def _launcher_pods(text: str, yaml, loader):
+    """virt-launcher pods in Running phase, slimmed; scans the text so that the (large) pods of the
+    rest of the cluster are never parsed. Falls back to a full parse when the layout is not the
+    usual block style."""
+    head, sep, body = text.partition("\nitems:\n")
+    if not sep or not body.startswith("- "):
+        doc = yaml.load(text, Loader=loader) or {}
+        return [slim_launcher_pod(p) for p in doc.get("items") or []
+                if ((p.get("metadata") or {}).get("labels") or {}).get("kubevirt.io") == "virt-launcher"
+                and (p.get("status") or {}).get("phase") == "Running"]
+    pods = []
+    for chunk in ("\n" + body).split("\n- ")[1:]:
+        if "kubevirt.io: virt-launcher" not in chunk or "\n    phase: Running" not in chunk:
+            continue
+        lines = chunk.split("\n")
+        end = next((i for i, l in enumerate(lines[1:], 1) if l and not l.startswith(" ")), len(lines))
+        item = ["  " + lines[0]] + lines[1:end]
+        pod = yaml.load(_slim_item_text(item), Loader=loader) or {}
+        if ((pod.get("metadata") or {}).get("labels") or {}).get("kubevirt.io") == "virt-launcher" \
+                and (pod.get("status") or {}).get("phase") == "Running":
+            pods.append(slim_launcher_pod(pod))
+    return pods
+
+
+def _collected_at(path: str):
+    m = STAMP_RE.search(path)
+    return "%sT%s:%s:%sZ" % m.groups() if m else None
+
+
+def _load_dir(root: str, groups=None, stamp_source=None) -> Snapshot:
     try:
         import yaml
     except ImportError:
         raise ImportError(YAML_REQUIRED)
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     snap = Snapshot(source="bundle")
     yamls = _find_yamls(root)
     if yamls is None:
         raise SourceError("no yamls/ directory found in the bundle", code="bundle_no_yamls")
+    snap.collected_at = _collected_at(stamp_source or yamls)
+    seen_groups = set(groups or ())
     for dirpath, _, files in os.walk(yamls):
+        rel = os.path.relpath(dirpath, yamls)
+        if rel != ".":
+            group = _group_of_parts(rel.split(os.sep))
+            if group:
+                seen_groups.add(group)
         for name in files:
-            if name not in FILES:
+            if name not in FILE_NAMES:
                 continue
-            kind, group = FILES[name]
             path = os.path.join(dirpath, name)
-            if _group_of(path, yamls) != group:
+            kind = FILES.get((name, _group_of(path, yamls)))
+            if kind is None:
                 continue
             try:
                 with open(path, encoding="utf-8") as fh:
-                    doc = yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+                    text = fh.read()
+                if kind == "LauncherPod":
+                    items = _launcher_pods(text, yaml, loader)
+                else:
+                    items = (yaml.load(MANAGED_FIELDS_RE.sub("", text), Loader=loader) or {}).get("items") or []
             except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-                rel = os.path.relpath(path, yamls).replace(os.sep, "/")
-                snap.errors.append(make_error("bundle_file_unreadable", "cannot read %s: %s" % (rel, read_error_reason(exc)),
-                                              kind=kind, target=rel))
+                relf = os.path.relpath(path, yamls).replace(os.sep, "/")
+                snap.errors.append(make_error("bundle_file_unreadable", "cannot read %s: %s" % (relf, read_error_reason(exc)),
+                                              kind=kind, target=relf))
                 continue
-            snap.add(kind, doc.get("items") or [])
+            snap.add(kind, items)
+    # a bundle omits empty lists: a kind whose API group was collected but has no file has no object
+    for (_, group), kind in FILES.items():
+        if group in seen_groups and kind not in snap.collected and kind not in {e.get("kind") for e in snap.errors}:
+            snap.collected.add(kind)
     return snap
+
+
+def _zip_groups(names):
+    groups = set()
+    for member in names:
+        path = "/" + member
+        if "/yamls/" not in path:
+            continue
+        parts = [p for p in path.split("/yamls/", 1)[1].split("/") if p]
+        group = _group_of_parts(parts) if parts else None
+        if group and not group.endswith(".yaml"):
+            groups.add(group)
+    return groups
 
 
 def load_bundle(path: str) -> Snapshot:
@@ -68,9 +171,11 @@ def load_bundle(path: str) -> Snapshot:
     if zipfile.is_zipfile(path):
         with tempfile.TemporaryDirectory() as tmp:
             with zipfile.ZipFile(path) as zf:
-                for member in zf.namelist():
+                names = zf.namelist()
+                for member in names:
                     if ("/yamls/" in "/" + member and member.endswith(".yaml")
-                            and os.path.basename(member) in FILES):
+                            and os.path.basename(member) in FILE_NAMES):
                         zf.extract(member, tmp)
-            return _load_dir(tmp)
+            stamp = next((n for n in names if STAMP_RE.search(n)), None) or os.path.basename(path)
+            return _load_dir(tmp, groups=_zip_groups(names), stamp_source=stamp)
     return _load_dir(path)

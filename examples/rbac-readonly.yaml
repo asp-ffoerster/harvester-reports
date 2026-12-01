@@ -7,19 +7,30 @@ kind: ClusterRole
 metadata: {name: harvester-reports-readonly}
 rules:
 - apiGroups: ["kubevirt.io"]
-  resources: [virtualmachines, virtualmachineinstances, kubevirts]
+  resources: [virtualmachines, virtualmachineinstances, virtualmachineinstancemigrations, kubevirts]
   verbs: [get, list]
 - apiGroups: ["subresources.kubevirt.io"]
   resources: [virtualmachineinstances/guestosinfo]
   verbs: [get]
 - apiGroups: [""]
-  resources: [nodes]
+  # pods: listed only with the label selector kubevirt.io=virt-launcher, and only their scheduling
+  # fields are kept (RBAC cannot restrict a list by label: see the README least-privilege note)
+  resources: [nodes, persistentvolumeclaims, pods]
+  verbs: [get, list]
+- apiGroups: ["storage.k8s.io"]
+  resources: [storageclasses]
   verbs: [get, list]
 - apiGroups: ["k8s.cni.cncf.io"]
   resources: [network-attachment-definitions]
   verbs: [get, list]
 - apiGroups: ["harvesterhci.io"]
-  resources: [settings]
+  resources: [settings, virtualmachinebackups]
+  verbs: [get, list]
+- apiGroups: ["network.harvesterhci.io"]
+  resources: [vlanconfigs, clusternetworks]
+  verbs: [get, list]
+- apiGroups: ["longhorn.io"]
+  resources: [volumes, settings]
   verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

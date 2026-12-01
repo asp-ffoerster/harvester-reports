@@ -15,9 +15,9 @@ def test_load_bundle_directory_collects_kinds():
     snap = load_bundle(FIXTURE)
     assert snap.source == "bundle"
     names = sorted(o["metadata"]["name"] for o in snap.objects["VirtualMachine"])
-    assert names == ["linux-app", "win-dc01", "win-legacy", "win-modern"]
+    assert names == ["linux-app", "win-dc01", "win-legacy", "win-modern", "win-sql"]
     assert len(snap.objects["VirtualMachineInstance"]) == 4
-    assert len(snap.objects["Node"]) == 2
+    assert len(snap.objects["Node"]) == 4
     assert snap.objects["KubeVirt"][0]["metadata"]["name"] == "kubevirt"
     assert "Secret" not in snap.objects
 
@@ -30,7 +30,7 @@ def test_load_bundle_zip(tmp_path):
                 full = os.path.join(root, f)
                 zf.write(full, os.path.join("supportbundle_x", os.path.relpath(full, FIXTURE)))
     snap = load_bundle(str(archive))
-    assert len(snap.objects["VirtualMachine"]) == 4
+    assert len(snap.objects["VirtualMachine"]) == 5
 
 
 def test_load_bundle_without_yamls_raises_source_error(tmp_path):
@@ -54,7 +54,7 @@ def test_unreadable_bundle_file_is_a_structured_error_without_its_content(tmp_pa
     assert len(errs) == 1
     assert errs[0]["target"] == "cluster/v1/nodes.yaml"
     assert "secretvalue" not in errs[0]["message"] and "unclosed" not in errs[0]["message"]
-    assert len(snap.objects["VirtualMachine"]) == 4
+    assert len(snap.objects["VirtualMachine"]) == 5
 
 
 def test_bundle_file_with_invalid_utf8_is_a_structured_error_not_a_crash(tmp_path):
@@ -67,7 +67,7 @@ def test_bundle_file_with_invalid_utf8_is_a_structured_error_not_a_crash(tmp_pat
     assert len(errs) == 1
     assert errs[0]["target"] == "cluster/v1/nodes.yaml"
     assert "not valid UTF-8" in errs[0]["message"]
-    assert len(snap.objects["VirtualMachine"]) == 4
+    assert len(snap.objects["VirtualMachine"]) == 5
 
 
 def test_load_bundle_zip_never_extracts_secrets(tmp_path, monkeypatch):

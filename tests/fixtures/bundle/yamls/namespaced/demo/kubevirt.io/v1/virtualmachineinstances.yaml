@@ -2,33 +2,50 @@ apiVersion: v1
 kind: List
 items:
 - metadata: {name: win-dc01, namespace: demo}
+  spec:
+    domain:
+      memory: {guest: 4Gi, maxGuest: 16Gi}
   status:
     phase: Running
     nodeName: node-a
     qosClass: Burstable
     conditions:
     - {type: AgentConnected, status: "True"}
+    - {type: LiveMigratable, status: "True"}
     guestOSInfo: {id: mswindows, prettyName: Windows Server 2022 Standard}
+    memory: {guestAtBoot: 4Gi, guestCurrent: 4Gi, guestRequested: 4Gi}
 - metadata: {name: win-legacy, namespace: demo}
   status:
     phase: Running
     nodeName: node-b
     qosClass: Burstable
-    conditions: []
+    conditions:
+    - {type: LiveMigratable, status: "False", reason: DisksNotLiveMigratable, message: "cannot migrate VMI: PVC rootdisk is not shared, live migration requires that all PVCs must be shared (using ReadWriteMany access mode)"}
+    - {type: Paused, status: "True", reason: PausedIOError}
     guestOSInfo: {}
-- metadata: {name: linux-app, namespace: demo}
+- metadata:
+    name: linux-app
+    namespace: demo
+    labels: {kubevirt.io/outdatedLauncherImage: ""}
   status:
     phase: Running
     nodeName: node-a
     qosClass: Burstable
     conditions:
     - {type: AgentConnected, status: "True"}
+    - {type: LiveMigratable, status: "True"}
     guestOSInfo: {id: sles, prettyName: SUSE Linux Enterprise Server 15 SP7}
+    migrationState: {failed: true, failureReason: "migration timed out: not converging"}
 - metadata: {name: win-modern, namespace: demo}
+  spec:
+    domain:
+      memory: {guest: 32Gi, maxGuest: 128Gi}
   status:
     phase: Running
     nodeName: node-b
     qosClass: Burstable
     conditions:
     - {type: AgentConnected, status: "True"}
+    - {type: LiveMigratable, status: "True"}
     guestOSInfo: {id: mswindows, prettyName: Windows Server 2025 Standard, versionId: "2022", kernelRelease: "26100"}
+    memory: {guestAtBoot: 32Gi, guestCurrent: 40Gi, guestRequested: 40Gi}

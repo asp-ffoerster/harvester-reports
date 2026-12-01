@@ -6,11 +6,13 @@ items:
     namespace: demo
     labels: {harvesterhci.io/os: windows}
   spec:
+    runStrategy: RerunOnFailure
     template:
       metadata: {labels: {harvesterhci.io/vmName: win-dc01}}
       spec:
+        evictionStrategy: LiveMigrateIfPossible
         domain:
-          cpu: {sockets: 1, cores: 2, threads: 1}
+          cpu: {sockets: 1, cores: 2, threads: 1, model: Cascadelake-Server}
           memory: {guest: 4Gi}
           features: {acpi: {}}
           resources:
@@ -20,18 +22,25 @@ items:
             interfaces:
             - {name: nic0, model: virtio, bridge: {}, macAddress: "52:54:00:00:00:01"}
             disks:
-            - {name: rootdisk, disk: {bus: virtio}}
+            - {name: rootdisk, disk: {bus: virtio}, bootOrder: 1}
         networks:
         - {name: nic0, multus: {networkName: demo/vlan10}}
+        volumes:
+        - {name: rootdisk, persistentVolumeClaim: {claimName: win-dc01-root}}
+  status:
+    printableStatus: Running
+    conditions:
+    - {type: RestartRequired, status: "True"}
 - metadata:
     name: win-legacy
     namespace: demo
     labels: {harvesterhci.io/os: windows}
   spec:
+    runStrategy: Manual
     template:
       spec:
         domain:
-          cpu: {sockets: 1, cores: 4, threads: 1}
+          cpu: {sockets: 2, cores: 2, threads: 1}
           memory: {guest: 16Gi}
           features:
             acpi: {}
@@ -61,13 +70,17 @@ items:
             - {name: cd, cdrom: {bus: sata}}
         networks:
         - {name: nic0, multus: {networkName: demo/vlan10}}
+  status:
+    printableStatus: Paused
 - metadata:
     name: linux-app
     namespace: demo
     labels: {harvesterhci.io/os: linux}
   spec:
+    runStrategy: RerunOnFailure
     template:
       spec:
+        evictionStrategy: LiveMigrateIfPossible
         domain:
           cpu: {sockets: 1, cores: 16, threads: 1}
           memory: {guest: 64Gi}
@@ -81,14 +94,20 @@ items:
             - {name: rootdisk, disk: {bus: virtio}}
         networks:
         - {name: nic0, multus: {networkName: demo/vlan10}}
+        volumes:
+        - {name: rootdisk, persistentVolumeClaim: {claimName: linux-app-root}}
+  status:
+    printableStatus: Running
 - metadata:
     name: win-modern
     namespace: demo
     labels: {harvesterhci.io/os: windows}
     annotations: {harvesterhci.io/reservedMemory: 100Mi}
   spec:
+    runStrategy: RerunOnFailure
     template:
       spec:
+        evictionStrategy: LiveMigrateIfPossible
         terminationGracePeriodSeconds: 120
         domain:
           cpu:
@@ -98,6 +117,7 @@ items:
             features:
             - {name: invtsc, policy: require}
           memory: {guest: 32Gi}
+          firmware: {bootloader: {efi: {secureBoot: true}}}
           resources:
             limits: {cpu: "8", memory: 32868Mi}
           devices:
@@ -106,6 +126,42 @@ items:
             interfaces:
             - {name: nic0, model: virtio, bridge: {}, macAddress: "52:54:00:00:00:04"}
             disks:
-            - {name: rootdisk, disk: {bus: virtio}, cache: writeback, errorPolicy: report}
+            - {name: rootdisk, disk: {bus: virtio}, cache: writeback, errorPolicy: report, bootOrder: 1}
         networks:
         - {name: nic0, multus: {networkName: demo/vlan10}}
+        volumes:
+        - {name: rootdisk, persistentVolumeClaim: {claimName: win-modern-root}}
+  status:
+    printableStatus: Running
+- metadata:
+    name: win-sql
+    namespace: demo
+    labels: {harvesterhci.io/os: windows}
+  spec:
+    runStrategy: Halted
+    template:
+      spec:
+        evictionStrategy: LiveMigrateIfPossible
+        terminationGracePeriodSeconds: 3600
+        domain:
+          cpu: {sockets: 6, cores: 12, threads: 1}
+          memory: {guest: 8Gi}
+          devices:
+            inputs:
+            - {name: tablet, type: tablet, bus: usb}
+            interfaces:
+            - {name: nic0, model: virtio, bridge: {}, macAddress: "52:54:00:00:00:05"}
+            disks:
+            - {name: rootdisk, disk: {bus: virtio}, bootOrder: 1}
+            - {name: data, disk: {bus: virtio}}
+            - {name: install, cdrom: {bus: sata}}
+            - {name: vmdp, cdrom: {bus: sata}}
+        networks:
+        - {name: nic0, multus: {networkName: demo/vlan10}}
+        volumes:
+        - {name: rootdisk, persistentVolumeClaim: {claimName: win-sql-root}}
+        - {name: data, persistentVolumeClaim: {claimName: win-sql-data}}
+        - {name: install, persistentVolumeClaim: {claimName: win-sql-install-iso}}
+        - {name: vmdp, containerDisk: {image: registry.example.invalid/vmdp:2.5}}
+  status:
+    printableStatus: Stopped

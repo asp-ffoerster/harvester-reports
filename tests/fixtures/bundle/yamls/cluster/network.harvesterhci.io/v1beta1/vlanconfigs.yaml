@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: List
+items:
+- metadata: {name: vmnet-a}
+  spec:
+    clusterNetwork: vmnet
+    nodeSelector: {kubernetes.io/hostname: node-b}
+    uplink: {nics: [eth1], linkAttributes: {mtu: 9000}}
+- metadata: {name: vmnet-b}
+  spec:
+    clusterNetwork: vmnet
+    nodeSelector: {kubernetes.io/hostname: node-c}
+    uplink: {nics: [eth1], linkAttributes: {mtu: 1500}}

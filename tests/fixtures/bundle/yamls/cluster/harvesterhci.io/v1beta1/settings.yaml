@@ -7,3 +7,16 @@ items:
   value: v1.8.2
 - metadata: {name: default-vm-termination-grace-period-seconds}
   default: "120"
+- metadata: {name: backup-target}
+  value: '{"type":"nfs","endpoint":"nfs://backup.example.invalid:/export/harvester"}'
+- metadata: {name: csi-driver-config}
+  default: '{"driver.longhorn.io":{"volumeSnapshotClassName":"longhorn-snapshot","backupVolumeSnapshotClassName":"longhorn"}}'
+- metadata: {name: upgrade-config}
+  default: '{"imagePreloadOption":{"strategy":{"type":"sequential"}},"restoreVM": false}'
+- metadata: {name: vm-force-reset-policy}
+  default: '{"enable":true,"period":15}'
+- metadata: {name: auto-rotate-rke2-certs}
+  default: '{"enable":false,"expiringInHours":240}'
+- metadata: {name: ntp-servers}
+  value: '{"ntpServers":[]}'
+- metadata: {name: storage-network}

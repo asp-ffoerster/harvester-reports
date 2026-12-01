@@ -63,9 +63,20 @@ kubectl --kubeconfig ./audit.yaml config use-context audit
 harvester-reports audit --kubeconfig ./audit.yaml --cluster-name prod --out report-prod
 ```
 
-`examples/rbac-readonly.yaml` grants `get`/`list` on VMs, VM instances, the `KubeVirt` object,
-nodes, network attachment definitions and Harvester settings; plus `get` on the guest OS info
-subresource. Nothing else, and no verb other than `get`/`list`.
+`examples/rbac-readonly.yaml` grants `get`/`list` on VMs, VM instances, VM instance migrations,
+the `KubeVirt` object, nodes, persistent volume claims, storage classes, network attachment
+definitions, Harvester settings and VM backups, VLAN configs and cluster networks, Longhorn
+volumes and settings, and pods; plus `get` on the guest OS info subresource. Nothing else, and no
+verb other than `get`/`list`.
+
+Least privilege note on pods: the tool lists pods only with the label selector
+`kubevirt.io=virt-launcher` and keeps, in memory and in the report, only the scheduling fields of
+the running launcher pod of each VM (name, node, `nodeSelector`, required node affinity, phase),
+never containers, environment variables or volumes. Kubernetes RBAC cannot restrict a `list` by
+label, so the granted permission is wider than what is used: drop `pods` from the role if that is
+not acceptable, and `VM-MIGRATION-TARGETS` becomes not evaluable. The Longhorn resources are
+optional: on a cluster without Longhorn their absence is not an error, and the Longhorn rules are
+not evaluable.
 
 Add `--context NAME` to pick a context other than the kubeconfig's current one, and `--no-guest`
 to skip the guest OS info subresource call (one extra request per running VM; faster on a large

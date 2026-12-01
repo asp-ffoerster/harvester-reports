@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: List
+items:
+- metadata: {name: replica-soft-anti-affinity, namespace: longhorn-system}
+  value: "true"
+- metadata: {name: storage-minimal-available-percentage, namespace: longhorn-system}
+  value: "25"
+- metadata: {name: replica-auto-balance, namespace: longhorn-system}
+  value: best-effort
+- metadata: {name: snapshot-max-count, namespace: longhorn-system}
+  value: "250"

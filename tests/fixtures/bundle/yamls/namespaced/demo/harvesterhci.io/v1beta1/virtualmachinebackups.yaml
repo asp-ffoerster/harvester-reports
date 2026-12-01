@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: List
+items:
+- metadata: {name: win-dc01-weekly, namespace: demo, creationTimestamp: "2026-01-04T02:00:00Z"}
+  spec: {type: backup, source: {apiGroup: kubevirt.io, kind: VirtualMachine, name: win-dc01}}
+  status: {readyToUse: true, creationTime: "2026-01-04T02:00:00Z"}
+- metadata: {name: win-dc01-before-update, namespace: demo, creationTimestamp: "2026-01-02T08:00:00Z"}
+  spec: {type: snapshot, source: {apiGroup: kubevirt.io, kind: VirtualMachine, name: win-dc01}}
+  status: {readyToUse: true, creationTime: "2026-01-02T08:00:00Z"}

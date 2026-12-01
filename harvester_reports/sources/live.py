@@ -1,4 +1,5 @@
 """Read a live cluster through kubectl, read-only."""
+import datetime
 import json
 import os
 import subprocess
@@ -6,7 +7,7 @@ import tempfile
 from typing import Callable, List, Optional
 
 from harvester_reports.errors import ConfigError, SourceError, make_error
-from harvester_reports.snapshot import Snapshot
+from harvester_reports.snapshot import Snapshot, slim_launcher_pod
 
 # kind -> kubectl resource name
 RESOURCES = {
@@ -16,7 +17,22 @@ RESOURCES = {
     "Node": "nodes",
     "NetworkAttachmentDefinition": "network-attachment-definitions.k8s.cni.cncf.io",
     "Setting": "settings.harvesterhci.io",
+    # 0.4.0
+    "VirtualMachineInstanceMigration": "virtualmachineinstancemigrations.kubevirt.io",
+    "PersistentVolumeClaim": "persistentvolumeclaims",
+    "StorageClass": "storageclasses.storage.k8s.io",
+    "VirtualMachineBackup": "virtualmachinebackups.harvesterhci.io",
+    "LonghornVolume": "volumes.longhorn.io",
+    "LonghornSetting": "settings.longhorn.io",
+    "VlanConfig": "vlanconfigs.network.harvesterhci.io",
+    "ClusterNetwork": "clusternetworks.network.harvesterhci.io",
+    "LauncherPod": "pods",
 }
+# kind -> label selector: only virt-launcher pods are listed, and only their scheduling fields kept
+SELECTORS = {"LauncherPod": "kubevirt.io=virt-launcher"}
+# kinds whose API may not exist on a cluster (Longhorn not installed): absence is not an error
+OPTIONAL = ("LonghornVolume", "LonghornSetting")
+NO_RESOURCE = "the server doesn't have a resource type"
 GUEST_PATH = "/apis/subresources.kubevirt.io/v1/namespaces/%s/virtualmachineinstances/%s/%s"
 KUBECTL_NOT_FOUND = "kubectl not found in PATH: install kubectl or use --bundle"
 REDACTED = "[line redacted]"
@@ -78,13 +94,22 @@ def _get_json(runner, args):
 
 
 def _read(runner: Callable[[List[str]], str], guest: bool) -> Snapshot:
-    snap = Snapshot(source="live")
+    snap = Snapshot(source="live",
+                    collected_at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     for kind, resource in RESOURCES.items():
+        args = ["get", resource, "-A", "-o", "json"]
+        if kind in SELECTORS:
+            args[2:2] = ["-l", SELECTORS[kind]]
         try:
-            doc = _get_json(runner, ["get", resource, "-A", "-o", "json"])
-            snap.add(kind, doc.get("items") or [])
+            items = _get_json(runner, args).get("items") or []
         except KubectlError as exc:
+            if kind in OPTIONAL and NO_RESOURCE in str(exc):
+                continue
             snap.errors.append(make_error(exc.code, "%s: %s" % (kind, exc), kind=kind))
+            continue
+        if kind == "LauncherPod":
+            items = [slim_launcher_pod(p) for p in items if (p.get("status") or {}).get("phase") == "Running"]
+        snap.add(kind, items)
     if not snap.objects:
         first = snap.errors[0]
         raise SourceError(first["message"], code=first["code"])

@@ -67,7 +67,7 @@ def test_vm_records():
 
 def test_cluster_facts():
     _, cluster = model()
-    assert [n["name"] for n in cluster.nodes] == ["node-a", "node-b"]
+    assert [n["name"] for n in cluster.nodes] == ["node-a", "node-b", "node-c", "node-d"]
     assert cluster.nodes[0]["cpu"] == 16
     assert cluster.migration_bandwidth == "0"
     assert cluster.overcommit["cpu"] == 1600

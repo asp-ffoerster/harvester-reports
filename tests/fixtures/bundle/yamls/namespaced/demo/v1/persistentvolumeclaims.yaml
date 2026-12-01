@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: List
+items:
+- metadata: {name: win-dc01-root, namespace: demo}
+  spec: {storageClassName: harvester-longhorn, volumeMode: Block, volumeName: pvc-dc01-root}
+- metadata: {name: win-modern-root, namespace: demo}
+  spec: {storageClassName: lh-single, volumeMode: Block, volumeName: pvc-modern-root}
+- metadata: {name: linux-app-root, namespace: demo}
+  spec: {storageClassName: ext-csi, volumeMode: Block, volumeName: pvc-linux-root}
+- metadata: {name: win-sql-root, namespace: demo}
+  spec: {storageClassName: ext-csi, volumeMode: Block, volumeName: pvc-sql-root}
+- metadata: {name: win-sql-data, namespace: demo}
+  spec: {storageClassName: ext-csi, volumeMode: Filesystem, volumeName: pvc-sql-data}
+- metadata: {name: win-sql-install-iso, namespace: demo}
+  spec: {storageClassName: harvester-longhorn, volumeMode: Block, volumeName: pvc-sql-iso}
