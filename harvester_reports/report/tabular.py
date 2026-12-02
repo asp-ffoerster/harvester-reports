@@ -3,6 +3,8 @@ import csv
 import io
 import json
 
+from harvester_reports.drivers import format_pci_id
+
 VM_COLUMNS = ["namespace", "name", "os_family", "os_name", "running", "node", "vcpu", "memory_gib", "cpu_model",
               "dedicated_cpu", "hyperv_count", "timers", "nic_models", "multiqueue", "disk_buses", "cpu_limit",
               "cpu_request", "qos_class", "machine_type", "firmware", "agent_connected", "drivers",
@@ -43,17 +45,35 @@ def _csv_text(header, rows) -> str:
     return buf.getvalue()
 
 
+DRIVER_COLUMNS = ["cluster", "namespace", "vm", "driver_name", "driver_version", "driver_date", "vendor_id",
+                  "device_id", "source"]
+
+
+def driver_rows(result):
+    """(cluster, vm, driver entry) for every driver of every VM, in report order."""
+    for c in result.clusters:
+        for vm in c.vms:
+            for d in vm.drivers:
+                yield c, vm, d
+
+
 def render_csv(result) -> dict:
-    """{"vms.csv": str, "findings.csv": str}; the first column is the cluster name."""
-    vm_rows, finding_rows = [], []
+    """{"vms.csv": str, "findings.csv": str, "drivers.csv": str}; the first column is the cluster name.
+    drivers.csv has the columns of a drivers CSV, so it can be given back to --drivers-csv."""
+    vm_rows, finding_rows, drv_rows = [], [], []
     for c in result.clusters:
         for vm in c.vms:
             row = vm_row(vm)
             vm_rows.append([_csv_safe(c.name)] + [_csv_safe(row[k]) for k in VM_COLUMNS])
         for f in c.findings:
             finding_rows.append([_csv_safe(c.name), f.rule_id, f.severity, _csv_safe(f.target), _csv_safe(f.detail)])
+    for c, vm, d in driver_rows(result):
+        drv_rows.append([_csv_safe(x) for x in (c.name, vm.namespace, vm.name, d.get("name", ""), d.get("version", ""),
+                                                d.get("date", ""))]
+                        + [format_pci_id(d.get("vendor_id")), format_pci_id(d.get("device_id")), d.get("source", "")])
     return {"vms.csv": _csv_text(["cluster"] + VM_COLUMNS, vm_rows),
-            "findings.csv": _csv_text(["cluster", "rule_id", "severity", "target", "detail"], finding_rows)}
+            "findings.csv": _csv_text(["cluster", "rule_id", "severity", "target", "detail"], finding_rows),
+            "drivers.csv": _csv_text(DRIVER_COLUMNS, drv_rows)}
 
 
 def render_json(result) -> str:

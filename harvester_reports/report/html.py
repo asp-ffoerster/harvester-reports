@@ -3,7 +3,9 @@ import html
 import re
 from collections import defaultdict
 
-from harvester_reports.report.tabular import VM_COLUMNS, vm_row
+from harvester_reports.config import DEFAULTS
+from harvester_reports.drivers import driver_family, is_vmdp, version_tuple
+from harvester_reports.report.tabular import VM_COLUMNS, driver_rows, vm_row
 
 CSS = """
 :root{--pine:#0c322c;--jungle:#30ba78;--persimmon:#fe7c3f;--fog:#efefef;--waterhole:#2453ff;--mint:#90ebcd}
@@ -27,14 +29,17 @@ details{margin:.4rem 0;border:1px solid #dcdcdc;border-left:4px solid var(--jung
 summary{cursor:pointer} code{background:var(--fog);padding:0 .2rem}
 a{color:var(--waterhole)} input{padding:.4rem;width:20rem;margin:.5rem 0;border:1px solid var(--pine);border-radius:4px}
 .scroll{overflow-x:auto}
+.ver{padding:0 .4rem;border-radius:3px;font-family:monospace}
+.ver.latest{background:var(--jungle);color:#fff} .ver.older{background:#ffd8c2}
+p.note{color:#555;font-size:.9rem} table.compact{width:auto;min-width:24rem}
 """
 # The filter box only exists when scripts run: without JS no dead control is shown.
 FILTER_JS = """
-(function(){var t=document.getElementById('vms');if(!t){return;}
-var q=document.createElement('input');q.placeholder='Filter VMs';q.setAttribute('aria-label','Filter VMs');
+[['vms','Filter VMs'],['drivers','Filter drivers']].forEach(function(p){var t=document.getElementById(p[0]);if(!t){return;}
+var q=document.createElement('input');q.placeholder=p[1];q.setAttribute('aria-label',p[1]);
 var w=t.parentNode;w.parentNode.insertBefore(q,w);
 q.addEventListener('input',function(){var v=q.value.toLowerCase();
-t.querySelectorAll('tbody tr').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(v)>=0?'':'none';});});})();
+t.querySelectorAll('tbody tr').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(v)>=0?'':'none';});});});
 """
 ORDER = {"critical": 0, "warning": 1, "info": 2}
 CODE_RE = re.compile(r"`([^`]+)`")
@@ -139,6 +144,76 @@ def _vm_table(result) -> str:
     return "".join(out)
 
 
+def _latest_known(family, reference):
+    """The vmdp_latest version whose name is part of this driver family, else None."""
+    return next((v for k, v in reference.items() if k in family), None)
+
+
+def _plural(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def _drivers_section(result) -> str:
+    reference = {}
+    for c in result.clusters:
+        for k, v in (c.cluster.vmdp_latest or {}).items():
+            reference.setdefault(k, v)
+    reference = reference or dict(DEFAULTS["vmdp_latest"])  # report written before 0.6.0
+    vms = [(c.name, vm) for c in result.clusters for vm in c.vms]
+    with_data = [(cn, vm) for cn, vm in vms if vm.drivers]
+    by_source = defaultdict(int)
+    for _, vm in with_data:
+        by_source["agent" if any(d.get("source") == "agent" for d in vm.drivers) else "csv"] += 1
+    reasons = defaultdict(int)
+    for _, vm in vms:
+        if not vm.drivers:
+            reasons[vm.drivers_reason or "unknown"] += 1
+    out = ["<h2>Guest drivers</h2>"]
+    missing = sum(reasons.values())
+    reason_rows = "".join("<tr><td>%s</td><td>%d</td></tr>" % (e(r), n)
+                          for r, n in sorted(reasons.items(), key=lambda x: (-x[1], x[0])))
+    if not with_data:
+        out.append("<p>No driver data for the %s: %s.</p>" % (_plural(len(vms), "VM"), ", ".join(
+            "%s (%d)" % (e(r), n) for r, n in sorted(reasons.items(), key=lambda x: (-x[1], x[0])))))
+        out.append("<p class='note'>Collect them live with <code>--collect-guest-drivers</code>, or from the guests "
+                   "with <code>scripts/collect-guest-drivers.ps1</code> and <code>--drivers-csv</code>.</p>")
+        return "".join(out)
+    out.append("<p>%d of %s with driver data (guest agent %d, CSV %d).</p>"
+               % (len(with_data), _plural(len(vms), "VM"), by_source["agent"], by_source["csv"]))
+    if missing:
+        out.append("<details><summary>VMs without driver data: %d</summary><table class='compact'><tr><th>Reason</th><th>VMs</th></tr>"
+                   "%s</table></details>" % (missing, reason_rows))
+    # synthesis: driver family -> version -> distinct VMs
+    families = defaultdict(lambda: defaultdict(set))
+    for cn, vm in with_data:
+        for d in vm.drivers:
+            families[driver_family(d.get("name", ""))][d.get("version", "")].add((cn, vm.namespace, vm.name))
+    out.append("<table><tr><th>Driver</th><th>Versions (VMs)</th><th>VMs</th><th>Latest known</th></tr>")
+    for fam in sorted(families, key=lambda f: (not is_vmdp({"name": f}), f.lower())):
+        versions, latest = families[fam], _latest_known(fam, reference)
+        cells = []
+        for ver in sorted(versions, key=version_tuple, reverse=True):
+            cls = ""
+            if latest is not None:
+                cls = " latest" if version_tuple(ver) >= version_tuple(latest) else " older"
+            cells.append("<span class='ver%s'>%s</span> %s" % (cls, e(ver), _plural(len(versions[ver]), "VM")))
+        total = len(set().union(*versions.values()))
+        out.append("<tr><td>%s%s</td><td>%s</td><td>%d</td><td>%s</td></tr>"
+                   % (e(fam), " <span class='warning'>mixed</span>" if len(versions) > 1 else "", "<br>".join(cells),
+                      total, e(latest or "")))
+    out.append("</table>")
+    rows = list(driver_rows(result))
+    out.append("<details><summary>Drivers per VM (%s)</summary><div class='scroll'><table id='drivers'><thead><tr>"
+               "<th>cluster</th><th>namespace</th><th>VM</th><th>driver</th><th>version</th><th>date</th>"
+               "<th>source</th></tr></thead><tbody>" % ("1 entry" if len(rows) == 1 else "%d entries" % len(rows)))
+    for c, vm, d in rows:
+        out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
+                   % tuple(e(x) for x in (c.name, vm.namespace, vm.name, d.get("name", ""), d.get("version", ""),
+                                          d.get("date", ""), d.get("source", ""))))
+    out.append("</tbody></table></div></details>")
+    return "".join(out)
+
+
 def render_html(result) -> str:
     """One self-contained page for one or more clusters; readable with scripts disabled."""
     n = len(result.clusters)
@@ -154,6 +229,7 @@ def render_html(result) -> str:
     parts.append(_kpis(sum(len(c.vms) for c in result.clusters), all_findings))
     parts.extend(_cluster_section(c) for c in result.clusters)
     parts.append(_rules_section(result, multi))
+    parts.append(_drivers_section(result))
     parts.append(_vm_table(result))
     parts.append("</main><script>%s</script></body></html>" % FILTER_JS)
     return "".join(parts)
