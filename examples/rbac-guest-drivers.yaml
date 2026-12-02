@@ -1,0 +1,25 @@
+# Optional, for --collect-guest-drivers only: apply it IN ADDITION to rbac-readonly.yaml.
+# It grants exec into pods, which is needed to run one fixed, read-only libvirt query
+# (virsh qemu-agent-command <domain> {"execute":"guest-get-devices"}) in the compute container of
+# each virt-launcher pod. The tool refuses any other command, and nothing runs in the guest OS
+# itself (no guest-exec). Kubernetes RBAC cannot restrict exec to one command or container: this
+# permission is wider than what the tool uses. Remove the binding after the audit, or bind the
+# ClusterRole with a RoleBinding in each namespace that runs VMs instead of cluster-wide.
+#
+# Verbs: kubectl authorizes exec as "create" on pods/exec (SPDY, and the WebSocket upgrade from
+# Kubernetes 1.35); with kubectl 1.30 or later against an older API server, the WebSocket upgrade
+# is authorized as "get" on pods/exec. Both verbs only allow exec, nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: harvester-reports-guest-drivers}
+rules:
+- apiGroups: [""]
+  resources: [pods/exec]
+  verbs: [create, get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: harvester-reports-guest-drivers}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: harvester-reports-guest-drivers}
+subjects:
+- {kind: ServiceAccount, name: harvester-reports, namespace: default}

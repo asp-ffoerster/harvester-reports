@@ -26,7 +26,9 @@ rules; everything else works without them.
 It never changes anything on the cluster, never runs a command inside a guest, and never reads
 secrets or configmaps. In live mode every call made to the cluster is a `kubectl get`; any other
 verb is refused by the code before it reaches `kubectl` (see `harvester_reports/sources/live.py`
-and the read-only `ClusterRole` in `examples/rbac-readonly.yaml`).
+and the read-only `ClusterRole` in `examples/rbac-readonly.yaml`). The single, opt-in exception is
+`--collect-guest-drivers` (see [Guest drivers](#guest-drivers)): one fixed, read-only `virsh`
+query to the guest agent per VM, run in the VM's virt-launcher pod, never in the guest OS.
 
 ## Requirements
 
@@ -86,6 +88,43 @@ Add `--context NAME` to pick a context other than the kubeconfig's current one, 
 to skip the guest OS info subresource call (one extra request per running VM; faster on a large
 fleet, at the cost of the guest OS name when the VMI status does not already carry it).
 
+### Guest drivers
+
+```bash
+kubectl apply -f examples/rbac-guest-drivers.yaml   # in addition to rbac-readonly.yaml
+harvester-reports audit --kubeconfig ./audit.yaml --collect-guest-drivers --cluster-name prod --out report-prod
+```
+
+`--collect-guest-drivers` (live only; with `--bundle` it is an error) asks the QEMU guest agent of
+each running Windows VM for its PCI device drivers (driver name, version and date, PCI vendor and
+device ids), which feeds the guest drivers section of the report, `drivers.csv` and the
+`DRIVER-MIX` / `DRIVER-OUTDATED` rules. For each running VM whose guest agent is connected, it
+runs exactly this, with the same explicit kubeconfig, context and minimal environment as every
+other call, no shell, a timeout per call and at most 8 calls in parallel:
+
+```bash
+kubectl exec -n <namespace> <virt-launcher pod> -c compute -- \
+  virsh qemu-agent-command <namespace>_<vm> '{"execute":"guest-get-devices"}'
+```
+
+(`virsh list --name` is used once to find the domain if the KubeVirt `<namespace>_<vm>` name is
+not found). `guest-get-devices` only reads the device list; no command runs in the Windows guest
+(no `guest-exec`), and the code refuses any other `exec` command before it reaches `kubectl`.
+Linux guests are skipped (the agent implements this command on Windows only).
+
+Why it needs more than the read-only role: the guest agent is reachable only through libvirt
+inside the virt-launcher pod, and Kubernetes has no read-only API for it, so this needs `create`
+(and `get`, for the WebSocket transport of recent `kubectl` against an older API server) on
+`pods/exec`, granted separately by `examples/rbac-guest-drivers.yaml`. RBAC cannot restrict exec to
+one command, so this permission is wider than what the tool uses: bind it only for the audit, or
+per namespace with a `RoleBinding`. Without it, the first attempt fails with `exec_forbidden`, no
+other VM is tried, and the report says why driver data is missing. Any other per-VM failure (agent
+not answering, command not supported, timeout) is a partial error for that VM only.
+
+Without `pods/exec`, collect the same inventory from the guests with
+`scripts/collect-guest-drivers.ps1` and pass it with `--drivers-csv` (see
+[Optional inputs](#optional-inputs)).
+
 ## Bundle audit
 
 ```bash
@@ -95,13 +134,21 @@ harvester-reports audit --bundle supportbundle_xxx.zip --cluster-name prod --out
 A support bundle is a point-in-time snapshot of the VM instance status, so the guest OS name and
 the guest agent connection state (as last reported by the agent) are available. It has no live
 guest agent connection and no live metrics, so only the rules that need those (CPU throttling,
-vCPU delay, RX drops) are reported as "not evaluable" instead of pass or finding.
+vCPU delay, RX drops) are reported as "not evaluable" instead of pass or finding. Guest drivers
+cannot be queried from a bundle: the report says so, and `--drivers-csv` supplies them.
 
 ## Optional inputs
 
-- `--drivers-csv FILE`: a CSV with columns `namespace,vm,driver_name,driver_version`
-  (see `examples/drivers.csv`). It can come from any existing guest inventory; it feeds the
-  driver mix and outdated driver rules.
+- `--drivers-csv FILE`: a CSV with columns `namespace,vm,driver_name,driver_version` and an
+  optional `driver_date` (`YYYY-MM-DD`; also optional `vendor_id`, `device_id`), see
+  `examples/drivers.csv`. It can come from any existing guest inventory, from the `drivers.csv` of
+  a previous report, or from `scripts/collect-guest-drivers.ps1`: a read-only PowerShell 5.1 script
+  run in each Windows guest (Ansible, GPO, any remote tool) that lists the signed drivers of virtio
+  devices and of SUSE or Red Hat drivers from `Win32_PnPSignedDriver` (`-Namespace`, `-VmName`,
+  `-OutFile`, `-NoHeader` to concatenate files; Quickstart in its header). It feeds the guest
+  drivers section and the driver mix and outdated driver rules. With `--collect-guest-drivers`
+  too, the CSV wins for the VMs it lists (explicit operator input); each driver entry records its
+  source (`agent` or `csv`).
 - `--prometheus URL --prometheus-token-file FILE --window 24h`: reads CPU throttling, vCPU delay
   and RX drop counters from the Prometheus of Rancher Monitoring, as instant queries whose rate or
   increase is computed over the given window, with a bearer token read from `FILE`. Read-only
@@ -124,14 +171,24 @@ harvester-reports audit --bundle supportbundle_dr.zip --cluster-name dr --out re
 harvester-reports merge report-prod/report.json report-dr/report.json --out report-all
 ```
 
-`report-all/` gets the same four files. The HTML has global KPIs, one section per cluster (its
-KPIs and the data that could not be collected), then the findings by rule and the VM table with
-a cluster column; `vms.csv` and `findings.csv` start with a `cluster` column. Cluster names must
+`report-all/` gets the same five files. The HTML has global KPIs, one section per cluster (its
+KPIs and the data that could not be collected), then the findings by rule, the guest drivers and
+the VM table with a cluster column; `vms.csv`, `findings.csv` and `drivers.csv` start with a
+`cluster` column. Cluster names must
 be unique. `merge` also reads the `report.json` files written by 0.1.0.
 
 The HTML report is one self-contained file: no external script, stylesheet, font or image, and
-every section is readable with scripts disabled (the VM filter box is added by a small script
-when scripts run).
+every section is readable with scripts disabled (the VM and driver filter boxes are added by a
+small script when scripts run).
+
+The **Guest drivers** section has, per driver name, the versions found and how many VMs run
+each, the latest known version (the `vmdp_latest` threshold) highlighted, older versions marked,
+and mixed versions flagged; then the drivers of each VM (namespace, VM, driver, version, date,
+source) in a collapsed, filterable table; and how many VMs have no driver data, with the reason
+(bundle mode, collection not enabled, VM not running, guest agent not connected, not a Windows
+guest, exec forbidden, agent command failed). `drivers.csv` has the columns `cluster, namespace,
+vm, driver_name, driver_version, driver_date, vendor_id, device_id, source` (the `vms.csv` cell
+escaping applies), so it can be given back to `--drivers-csv`.
 
 ## Reading the report
 
@@ -268,6 +325,13 @@ Where some rules get their data:
   `timezone.offset`, in seconds): not available from a bundle or when the guest agent never
   answered, in which case the VM is a finding rather than not evaluable, since
   `RealTimeIsUniversal` cannot be checked from here either.
+- `DRIVER-MIX` and `DRIVER-OUTDATED` read the guest drivers (agent or CSV). SUSE VMDP drivers are
+  recognised by name (`SUSE <kind> Driver for Windows`, for example `SUSE Block Driver for
+  Windows`; Windows' `#2` instance suffix is ignored); another virtio driver (Red Hat name, or PCI
+  vendor `0x1af4` / `0x1b36`) is a non-SUSE driver; a driver of an emulated non-virtio device
+  reported by the agent (for example an e1000 NIC) is not compared. `vmdp_latest` maps a driver
+  name fragment to its latest known version, per driver (VMDP drivers have their own version
+  numbers, not the VMDP release number).
 - The storage rules follow each VM disk through its volume claim to the storage class and, for
   Longhorn, to the Longhorn volume (replica count, robustness); CD-ROMs are ignored.
   `BACKUP-COVERAGE` and `SNAPSHOT-ACCUMULATION` measure ages from the capture time (the time in
@@ -306,13 +370,17 @@ dr = audit(bundle="supportbundle_dr.zip", cluster_name="dr", config={"dc_min_vcp
 
 both = merge([prod, dr])
 html = render_html(both)          # str
-csvs = render_csv(both)           # {"vms.csv": str, "findings.csv": str}
+csvs = render_csv(both)           # {"vms.csv": str, "findings.csv": str, "drivers.csv": str}
 text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
 ```
 
 - `audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
   drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h", progress=None,
-  timeout=60) -> AuditResult`: exactly one of `kubeconfig` or `bundle`. `config` is `None`
+  timeout=60, collect_guest_drivers=False) -> AuditResult`: exactly one of `kubeconfig` or
+  `bundle`; `collect_guest_drivers=True` (live only, `ConfigError` with a bundle) queries the guest
+  agents as described in [Guest drivers](#guest-drivers). Each VM's `drivers` is a list of
+  `{"name", "version", "date", "vendor_id", "device_id", "source"}` and `drivers_reason` says why it
+  is empty; entries of a report written before 0.6.0 get `""`/`None` defaults and source `csv`. `config` is `None`
   (defaults), a dict merged over the defaults, or the path of a YAML file. `progress(step,
   message)` is called with the steps `read`, `model`, `metrics` (only with `prometheus_url`),
   `rules` and `done`; an exception raised by it stops the audit. `timeout` (seconds) applies to
@@ -333,7 +401,7 @@ text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
 - `merge(results) -> AuditResult`: concatenates the clusters, refuses duplicate cluster names
   with `ConfigError`, keeps the newest `generated_at`.
 - `render_html(result)`: one self-contained HTML page. For a single cluster it is a header, the
-  global KPIs, the findings by rule and the VM table. For several clusters (after a `merge`) it
+  global KPIs, the findings by rule, the guest drivers and the VM table. For several clusters (after a `merge`) it
   adds one summary section per cluster (its own KPIs and what could not be collected) right after
   the global KPIs, still followed by one global "findings by rule" block and one global VM table,
   both with a leading `cluster` column instead of being repeated per cluster.

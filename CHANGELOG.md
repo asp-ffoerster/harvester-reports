@@ -6,6 +6,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
+## [0.6.0] - unreleased
+
+### Added
+
+- Guest driver collection through the guest agent, opt-in: `--collect-guest-drivers` (library
+  `audit(..., collect_guest_drivers=False)`, live only, `ConfigError` with a bundle) runs, for each
+  running Windows VM with a connected guest agent, one fixed read-only query in the compute
+  container of its virt-launcher pod (`virsh qemu-agent-command <namespace>_<vm>
+  '{"execute":"guest-get-devices"}'`, `virsh list --name` as a fallback to find the domain), with
+  the live source's explicit kubeconfig and minimal environment, a timeout per call and at most 8
+  calls in parallel. Nothing runs in the guest OS. The exec runner refuses any other command.
+  Failures are partial errors for that VM (new codes `guest_drivers_failed`, and
+  `exec_forbidden`, after which no other VM is tried). It needs `pods/exec`, granted by the new,
+  separate `examples/rbac-guest-drivers.yaml`; `examples/rbac-readonly.yaml` stays read-only.
+- `scripts/collect-guest-drivers.ps1`: read-only PowerShell 5.1 collector, run in each Windows
+  guest, that writes `--drivers-csv` rows (virtio, SUSE and Red Hat drivers from
+  `Win32_PnPSignedDriver`), for audits without `pods/exec` or from a bundle.
+- `--drivers-csv` accepts optional `driver_date`, `vendor_id` and `device_id` columns; with
+  `--collect-guest-drivers` the CSV wins for the VMs it lists.
+- Report: a "Guest drivers" HTML section (VMs per driver version against the latest known
+  version, mixed versions, a filterable per-VM table, VMs without driver data and why) and a new
+  `drivers.csv` (`cluster, namespace, vm, driver_name, driver_version, driver_date, vendor_id,
+  device_id, source`), which can be fed back to `--drivers-csv`.
+- Model, additive (`schema_version` stays 1): driver entries gain `date`, `vendor_id`,
+  `device_id` and `source`; `VMRecord.drivers_reason`; `ClusterFacts.vmdp_latest` (the reference
+  the report was checked against). Reports written before 0.6.0 load with defaults.
+
+### Changed
+
+- `DRIVER-MIX` no longer compares drivers of emulated non-virtio devices reported by the guest
+  agent (an e1000 NIC driver is out of the VMDP scope) and treats any virtio driver (PCI vendor
+  `0x1af4` / `0x1b36`) not named `SUSE ...` as non-SUSE; `DRIVER-OUTDATED` reports each driver
+  family once per VM instead of once per device. Both were checked against the real driver names
+  of VMDP 2.5.5.3 (`SUSE Block Driver for Windows` and siblings).
+- `render_csv` returns a third file, `drivers.csv`.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

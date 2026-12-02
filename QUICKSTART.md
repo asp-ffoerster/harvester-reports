@@ -44,6 +44,10 @@ Live cluster:
 python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --cluster-name prod --out report-prod
 ```
 
+Add `--collect-guest-drivers` to also read the driver versions of the Windows guests through
+their guest agent (it needs `examples/rbac-guest-drivers.yaml` on top of the read-only role, see
+[README.md](README.md#guest-drivers)).
+
 Offline support bundle:
 
 ```bash
@@ -53,7 +57,8 @@ python3 harvester-reports.pyz audit --bundle supportbundle_xxx.zip --cluster-nam
 ## 5. Read the report
 
 Open `report-prod/report.html` in a browser. Start with the critical findings at the top,
-then warnings; each one lists the affected VMs, why it matters and the fix. `vms.csv` and
-`findings.csv` are the same data in tabular form, `report.json` is for scripting.
+then warnings; each one lists the affected VMs, why it matters and the fix. The guest drivers
+section shows which driver versions run on how many VMs. `vms.csv`, `findings.csv` and
+`drivers.csv` are the same data in tabular form, `report.json` is for scripting.
 
 Audited several clusters? `python3 harvester-reports.pyz merge report-prod/report.json report-dr/report.json --out report-all` combines them into one report.

@@ -48,3 +48,22 @@ def test_balanced_braces_and_parentheses():
     code = re.sub(r"'[^']*'", "''", code)
     for open_, close in ("{}", "()", "[]"):
         assert code.count(open_) == code.count(close), open_ + close
+
+
+def _roles(name):
+    import yaml
+    path = os.path.join(os.path.dirname(SCRIPT), os.pardir, "examples", name)
+    with open(path, encoding="utf-8") as fh:
+        return [d for d in yaml.safe_load_all(fh) if d and d["kind"] in ("ClusterRole", "Role")]
+
+
+def test_guest_driver_rbac_example_adds_only_pods_exec():
+    (role,) = _roles("rbac-guest-drivers.yaml")
+    assert role["rules"] == [{"apiGroups": [""], "resources": ["pods/exec"], "verbs": ["create", "get"]}]
+
+
+def test_readonly_rbac_example_still_grants_no_exec():
+    for role in _roles("rbac-readonly.yaml"):
+        for rule in role["rules"]:
+            assert not any("exec" in r for r in rule["resources"])
+            assert "create" not in rule["verbs"]
