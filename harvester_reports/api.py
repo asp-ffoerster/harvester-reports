@@ -137,10 +137,17 @@ def _facts_from_dict(data: dict):
     return facts
 
 
-def _cluster_parts(vms, facts, findings):
+def _vm_from_dict(data: dict):
+    from harvester_reports.drivers import normalise_driver
     from harvester_reports.model import VMRecord
+    vm = _build(VMRecord, data)
+    vm.drivers = [normalise_driver(d) for d in vm.drivers or []]
+    return vm
+
+
+def _cluster_parts(vms, facts, findings):
     from harvester_reports.rules.base import Finding
-    return ([_build(VMRecord, v) for v in vms or []], _facts_from_dict(facts),
+    return ([_vm_from_dict(v) for v in vms or []], _facts_from_dict(facts),
             [_build(Finding, f) for f in findings or []])
 
 
@@ -203,8 +210,10 @@ def _load_drivers(path):
 
 def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
           drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h",
-          progress: Progress = None, timeout: float = 60) -> AuditResult:
-    """Audit one cluster, live (kubeconfig path, read-only kubectl) or from a support bundle."""
+          progress: Progress = None, timeout: float = 60, collect_guest_drivers: bool = False) -> AuditResult:
+    """Audit one cluster, live (kubeconfig path, read-only kubectl) or from a support bundle.
+    collect_guest_drivers (live only) asks the guest agent of each running VM for its PCI device
+    drivers, through one exec in the virt-launcher pod (needs create on pods/exec)."""
     from harvester_reports.drivers import apply_drivers
     from harvester_reports.metrics import collect_metrics
     from harvester_reports.model import build_model
@@ -214,6 +223,9 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
 
     if (kubeconfig is None) == (bundle is None):
         raise ConfigError("give exactly one of kubeconfig or bundle")
+    if collect_guest_drivers and bundle is not None:
+        raise ConfigError("guest driver collection needs a live cluster (kubeconfig): a support bundle has no "
+                          "guest agent connection; use a drivers CSV instead")
     notify = progress or (lambda step, message: None)
     cfg = _resolve_config(config)
     name = cluster_name or "cluster"

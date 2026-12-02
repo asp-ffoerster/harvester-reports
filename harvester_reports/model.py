@@ -122,6 +122,9 @@ class VMRecord:
     # VMI status launcherContainerImageVersion (WIN-CLOCK-UTC): the VMI is read in full, live and
     # from a bundle, so this needs no extra collection; "" when not running or not reported.
     launcher_image: str = ""
+    # 0.6.0: why drivers is empty ("" when it is not, or unknown in a report written before 0.6.0):
+    # bundle mode, collection not enabled, VM not running, no guest agent, exec forbidden...
+    drivers_reason: str = ""
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -151,6 +154,9 @@ class ClusterFacts:
     longhorn_settings: Dict[str, str] = field(default_factory=dict)  # LONGHORN_SETTINGS_KEPT
     vlanconfigs: List[dict] = field(default_factory=list)  # {"name", "cluster_network", "mtu"}
     cluster_networks: List[str] = field(default_factory=list)
+    # 0.6.0: the vmdp_latest threshold in effect, so a report shows the reference it was checked
+    # against (empty in a report written before 0.6.0)
+    vmdp_latest: Dict[str, str] = field(default_factory=dict)
 
 
 def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:
@@ -489,6 +495,26 @@ def _attach_runtime_objects(vms, vmis, snap: Snapshot) -> None:
                     for term in spec.get("nodeSelectorTerms") or []]
 
 
+DRIVERS_FROM_BUNDLE = "bundle mode (no guest agent query)"
+DRIVERS_NOT_ENABLED = "collection not enabled (--collect-guest-drivers)"
+DRIVERS_NOT_RUNNING = "VM not running"
+
+
+def _attach_drivers(vms, snap: Snapshot) -> None:
+    """Drivers collected through the guest agent, else the reason they are unknown."""
+    for r in vms:
+        if r.key in snap.drivers:
+            r.drivers, r.drivers_reason = list(snap.drivers[r.key]), ""
+            if not r.drivers:
+                r.drivers_reason = "the guest agent reported no PCI device driver"
+        elif snap.source == "bundle":
+            r.drivers_reason = DRIVERS_FROM_BUNDLE
+        elif not snap.drivers_collection:
+            r.drivers_reason = DRIVERS_NOT_ENABLED
+        else:
+            r.drivers_reason = snap.drivers_reason.get(r.key) or (DRIVERS_NOT_RUNNING if not r.running else "not collected")
+
+
 def build_model(snap: Snapshot, config: dict):
     vmis = {(o["metadata"].get("namespace"), o["metadata"]["name"]): o
             for o in snap.objects.get("VirtualMachineInstance", [])}
@@ -520,5 +546,8 @@ def build_model(snap: Snapshot, config: dict):
         _classify_dc(r, config)
     _resolve_storage(vms, snap)
     _attach_runtime_objects(vms, vmis, snap)
+    _attach_drivers(vms, snap)
     vms.sort(key=lambda v: v.key)
-    return vms, _cluster(snap)
+    facts = _cluster(snap)
+    facts.vmdp_latest = dict(config.get("vmdp_latest") or {})
+    return vms, facts

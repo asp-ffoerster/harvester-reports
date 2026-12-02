@@ -1,7 +1,7 @@
 import re
 from collections import defaultdict
 
-from harvester_reports.drivers import version_tuple
+from harvester_reports.drivers import driver_family, is_virtio, is_vmdp, version_tuple
 from harvester_reports.model import parse_quantity_gib
 from harvester_reports.rules.base import Finding, Rule
 from harvester_reports.rules.common import HV_MIG_NET, KV_HW, KV_MIG, SUSE_WIN, windows_scope as _windows_out_of_scope
@@ -56,10 +56,22 @@ def _dc_pairs(vms, cluster, cfg):
     return findings, _counts(p, len(findings), n)
 
 
-def _family(name):
-    if "Red Hat" in name:
-        return "non-SUSE virtio driver"
-    return re.sub(r"\s*#\d+$", "", name)
+NON_SUSE = "non-SUSE virtio driver"
+
+
+def _family(d):
+    """Family of a driver entry for the driver rules: the VMDP driver name without the Windows
+    instance suffix, NON_SUSE for another virtio driver, None for a driver of a non-virtio device
+    reported by the guest agent (emulated hardware: out of the VMDP scope). CSV entries carry no
+    PCI vendor and keep the 0.5.0 behaviour (every name is a family)."""
+    name = d.get("name", "")
+    if is_vmdp(d):
+        return driver_family(name)
+    if "Red Hat" in name or is_virtio(d):
+        return NON_SUSE
+    if d.get("vendor_id") is not None:
+        return None
+    return driver_family(name)
 
 
 def _driver_mix(vms, cluster, cfg):
@@ -71,11 +83,11 @@ def _driver_mix(vms, cluster, cfg):
     vms_with_findings = set()
     for i, vm in enumerate(with_data):
         for d in vm.drivers:
-            fam = _family(d["name"])
-            if fam == "non-SUSE virtio driver":
+            fam = _family(d)
+            if fam == NON_SUSE:
                 findings.append(Finding("DRIVER-MIX", "info", "%s/%s" % vm.key, "%s %s" % (d["name"], d["version"])))
                 vms_with_findings.add(i)
-            else:
+            elif fam is not None:
                 versions[fam].add(d["version"])
     for fam, vers in versions.items():
         if len(vers) > 1:
@@ -84,7 +96,7 @@ def _driver_mix(vms, cluster, cfg):
             # Mark all VMs using this family as having findings
             for i, vm in enumerate(with_data):
                 for d in vm.drivers:
-                    if _family(d["name"]) == fam:
+                    if _family(d) == fam:
                         vms_with_findings.add(i)
     pass_count = len(with_data) - len(vms_with_findings)
     finding_count = len(vms_with_findings)
@@ -101,8 +113,9 @@ def _driver_outdated(vms, cluster, cfg):
         old = []
         for d in vm.drivers:
             for fam, latest in cfg["vmdp_latest"].items():
-                if fam in d["name"] and version_tuple(d["version"]) < version_tuple(latest):
-                    old.append("%s %s < %s" % (fam, d["version"], latest))
+                line = "%s %s < %s" % (fam, d["version"], latest)
+                if fam in d["name"] and version_tuple(d["version"]) < version_tuple(latest) and line not in old:
+                    old.append(line)
         if old:
             findings.append(Finding("DRIVER-OUTDATED", "info", "%s/%s" % vm.key, "; ".join(old)))
         else:
@@ -272,11 +285,12 @@ FLEET_RULES = [
          "Both DCs of a domain can land on the same host and fail together.",
          "Add a podAntiAffinity rule on a shared label to the VMs of each DC pair.",
          False, [AFFINITY], check_fleet=_dc_pairs),
-    Rule("DRIVER-MIX", "Mixed guest driver versions", "info", "Windows fleet (driver CSV)",
-         "Mixed VMDP levels make incidents hard to reproduce; non-SUSE virtio drivers are outside the VMDP support scope.",
+    Rule("DRIVER-MIX", "Mixed guest driver versions", "info", "Windows fleet (guest agent or driver CSV)",
+         "Mixed VMDP levels make incidents hard to reproduce; non-SUSE virtio drivers are outside the VMDP support "
+         "scope. Drivers of emulated (non-virtio) devices reported by the guest agent are not compared.",
          "Standardise on one VMDP release and pin it in the VM templates.",
          False, [VMDP], check_fleet=_driver_mix),
-    Rule("DRIVER-OUTDATED", "Guest driver older than the latest known release", "info", "Windows VMs (driver CSV)",
+    Rule("DRIVER-OUTDATED", "Guest driver older than the latest known release", "info", "Windows VMs (guest agent or driver CSV)",
          "Fixes only help the VMs running them.",
          "Upgrade VMDP in the guest (a guest reboot is enough).",
          False, [VMDP], check_fleet=_driver_outdated),

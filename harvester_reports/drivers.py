@@ -1,13 +1,101 @@
-"""Optional guest driver inventory supplied by the operator (CSV)."""
+"""Guest driver inventory: collected through the guest agent (guest-get-devices) or supplied by the
+operator as a CSV.
+
+A driver entry is a dict {"name", "version", "date" ("YYYY-MM-DD" or ""), "vendor_id", "device_id"
+(PCI ids as int, or None), "source" ("agent" or "csv")}.
+"""
 import csv
+import datetime
+import json
 import re
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 REQUIRED_COLUMNS = ("namespace", "vm", "driver_name", "driver_version")
+SOURCES = ("agent", "csv")
+# PCI vendors of virtio devices: 0x1af4 (virtio), 0x1b36 (Red Hat QEMU devices)
+VIRTIO_VENDORS = (0x1af4, 0x1b36)
+# SUSE VMDP drivers are named "SUSE <kind> Driver for Windows" (e.g. "SUSE Block Driver for Windows")
+VMDP_PREFIX = "SUSE "
 _LEADING_DIGITS = re.compile(r"\d+")
+_INSTANCE_SUFFIX = re.compile(r"\s*#\d+$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+ENTRY_KEYS = ("name", "version", "date", "vendor_id", "device_id", "source")
+
+
+def _pci_id(value) -> Optional[int]:
+    """An int, or a decimal or 0x-prefixed hex string; anything else is unknown (None)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value or "").strip().lower()
+    try:
+        return int(text, 16) if text.startswith("0x") else int(text)
+    except ValueError:
+        return None
+
+
+def format_pci_id(value) -> str:
+    return "" if value is None else "0x%04x" % value
+
+
+def _date(value) -> str:
+    text = str(value or "").strip()[:10]
+    return text if _DATE.match(text) else ""
+
+
+def normalise_driver(entry: dict, default_source: str = "csv") -> dict:
+    """Fill the keys added in 0.6.0 (entries written before only had name and version, from a CSV)."""
+    source = entry.get("source")
+    return {"name": str(entry.get("name") or ""), "version": str(entry.get("version") or ""),
+            "date": _date(entry.get("date")), "vendor_id": _pci_id(entry.get("vendor_id")),
+            "device_id": _pci_id(entry.get("device_id")),
+            "source": source if source in SOURCES else default_source}
+
+
+def dedupe_drivers(entries: List[dict]) -> List[dict]:
+    """Drop exact duplicates (one entry per device: two disks give two identical block drivers)."""
+    seen, out = set(), []
+    for d in entries:
+        key = tuple(d.get(k) for k in ENTRY_KEYS)
+        if key not in seen:
+            seen.add(key)
+            out.append(d)
+    return out
+
+
+def _ns_to_date(value) -> str:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return ""
+    try:
+        return datetime.datetime.fromtimestamp(value // 10 ** 9, datetime.timezone.utc).strftime("%Y-%m-%d")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def parse_guest_devices(text: str) -> List[dict]:
+    """Parse a qemu-ga guest-get-devices reply (Windows only): keep every PCI device with a driver
+    name. driver-date is in nanoseconds since the epoch. Raises ValueError on a malformed reply."""
+    doc = json.loads(text)
+    devices = doc.get("return") if isinstance(doc, dict) else None
+    if not isinstance(devices, list):
+        raise ValueError("no device list in the guest agent reply")
+    out = []
+    for dev in devices:
+        if not isinstance(dev, dict):
+            raise ValueError("unexpected device entry in the guest agent reply")
+        ident = dev.get("id") or {}
+        name = str(dev.get("driver-name") or "").strip()
+        if not name or not isinstance(ident, dict) or ident.get("type") != "pci":
+            continue
+        out.append({"name": name, "version": str(dev.get("driver-version") or "").strip(),
+                    "date": _ns_to_date(dev.get("driver-date")), "vendor_id": _pci_id(ident.get("vendor-id")),
+                    "device_id": _pci_id(ident.get("device-id")), "source": "agent"})
+    return dedupe_drivers(out)
 
 
 def load_driver_csv(path: str) -> Dict[Tuple[str, str], List[dict]]:
+    """Columns namespace,vm,driver_name,driver_version; optional driver_date, vendor_id, device_id."""
     out: Dict[Tuple[str, str], List[dict]] = {}
     with open(path, newline="", encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
@@ -16,13 +104,32 @@ def load_driver_csv(path: str) -> Dict[Tuple[str, str], List[dict]]:
             raise ValueError("%s: missing column(s): %s" % (path, ", ".join(missing)))
         for row in reader:
             key = (row["namespace"].strip(), row["vm"].strip())
-            out.setdefault(key, []).append({"name": row["driver_name"].strip(), "version": row["driver_version"].strip()})
-    return out
+            out.setdefault(key, []).append(normalise_driver({
+                "name": row["driver_name"].strip(), "version": row["driver_version"].strip(),
+                "date": row.get("driver_date"), "vendor_id": row.get("vendor_id"),
+                "device_id": row.get("device_id"), "source": "csv"}))
+    return {k: dedupe_drivers(v) for k, v in out.items()}
 
 
 def apply_drivers(vms, drivers) -> None:
+    """The CSV is explicit operator input: it replaces whatever the agent reported for its VMs."""
     for vm in vms:
-        vm.drivers = drivers.get(vm.key, vm.drivers)
+        if vm.key in drivers:
+            vm.drivers = drivers[vm.key]
+            vm.drivers_reason = ""
+
+
+def driver_family(name: str) -> str:
+    """Windows numbers further instances of a device ("... #2"): one family for all of them."""
+    return _INSTANCE_SUFFIX.sub("", str(name))
+
+
+def is_virtio(entry: dict) -> bool:
+    return entry.get("vendor_id") in VIRTIO_VENDORS
+
+
+def is_vmdp(entry: dict) -> bool:
+    return str(entry.get("name", "")).startswith(VMDP_PREFIX)
 
 
 def version_tuple(v: str):

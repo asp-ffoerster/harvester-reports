@@ -1,0 +1,54 @@
+{
+    "return": [
+        {
+            "driver-date": 1786320000000000000,
+            "driver-name": "SUSE Serial Driver for Windows",
+            "driver-version": "1.0.1.14",
+            "id": {
+                "device-id": 4163,
+                "vendor-id": 6900,
+                "type": "pci"
+            }
+        },
+        {
+            "driver-date": 1760313600000000000,
+            "driver-name": "SUSE Bus/Balloon Driver for Windows",
+            "driver-version": "2.6.0.14",
+            "id": {
+                "device-id": 4165,
+                "vendor-id": 6900,
+                "type": "pci"
+            }
+        },
+        {
+            "driver-date": 1792022400000000000,
+            "driver-name": "SUSE SCSI Driver for Windows",
+            "driver-version": "1.0.1.18",
+            "id": {
+                "device-id": 4168,
+                "vendor-id": 6900,
+                "type": "pci"
+            }
+        },
+        {
+            "driver-date": 1792368000000000000,
+            "driver-name": "SUSE Block Driver for Windows",
+            "driver-version": "2.6.0.24",
+            "id": {
+                "device-id": 4162,
+                "vendor-id": 6900,
+                "type": "pci"
+            }
+        },
+        {
+            "driver-date": 1792368000000000000,
+            "driver-name": "SUSE Block Driver for Windows",
+            "driver-version": "2.6.0.24",
+            "id": {
+                "device-id": 4162,
+                "vendor-id": 6900,
+                "type": "pci"
+            }
+        }
+    ]
+}

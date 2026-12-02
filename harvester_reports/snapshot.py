@@ -40,6 +40,11 @@ class Snapshot:
     # kinds known to have been read, even when they had no object (a bundle omits empty lists)
     collected: Set[str] = field(default_factory=set)
     collected_at: Optional[str] = None  # ISO UTC time of the capture when known
+    # 0.6.0: guest drivers read through the guest agent (live, opt-in), and per VM the reason they
+    # could not be read
+    drivers_collection: bool = False
+    drivers: Dict[Tuple[str, str], List[dict]] = field(default_factory=dict)
+    drivers_reason: Dict[Tuple[str, str], str] = field(default_factory=dict)
 
     def add(self, kind: str, items: List[dict]) -> None:
         self.objects.setdefault(kind, []).extend(items)

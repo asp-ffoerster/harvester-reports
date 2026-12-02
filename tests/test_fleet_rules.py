@@ -269,3 +269,46 @@ def test_migration_network():
     assert statuses("MIGRATION-NETWORK", [], ClusterFacts(migration_network=""))[1] == {"pass": 0, "finding": 1, "na": 0}
     assert statuses("MIGRATION-NETWORK", [], ClusterFacts(migration_network='{"vlan":100}'))[1]["pass"] == 1
     assert statuses("MIGRATION-NETWORK", [], ClusterFacts())[1] == {"pass": 0, "finding": 0, "na": 1}
+
+
+# ---- 0.6.0: driver entries collected through the guest agent ---------------------------------
+def _agent(name, version, vendor=0x1af4, device=0x1042):
+    return {"name": name, "version": version, "date": "", "vendor_id": vendor, "device_id": device,
+            "source": "agent"}
+
+
+def _sample_drivers():
+    import os
+    from harvester_reports.drivers import parse_guest_devices
+    path = os.path.join(os.path.dirname(__file__), "fixtures", "guest-get-devices-ws2025.json")
+    with open(path, encoding="utf-8") as fh:
+        return parse_guest_devices(fh.read())
+
+
+def test_driver_rules_on_a_real_guest_agent_reply():
+    vms = [vm("a", drivers=_sample_drivers()), vm("b", drivers=_sample_drivers())]
+    mix, mix_counts = run("DRIVER-MIX", vms)
+    assert mix == [] and mix_counts == {"pass": 2, "finding": 0, "na": 0}
+    old, old_counts = run("DRIVER-OUTDATED", vms)
+    assert old == [] and old_counts == {"pass": 2, "finding": 0, "na": 0}
+
+
+def test_driver_outdated_reports_one_line_per_family():
+    vms = [vm("a", drivers=[_agent("SUSE Block Driver for Windows", "2.6.0.20"),
+                            _agent("SUSE Block Driver for Windows #2", "2.6.0.20")])]
+    old, _ = run("DRIVER-OUTDATED", vms)
+    assert [f.detail for f in old] == ["SUSE Block Driver 2.6.0.20 < 2.6.0.24"]
+
+
+def test_driver_mix_ignores_drivers_of_emulated_non_virtio_devices():
+    vms = [vm("a", drivers=[_agent("Intel(R) PRO/1000 MT Network Connection", "8.4.13.0", vendor=0x8086)]),
+           vm("b", drivers=[_agent("Intel(R) PRO/1000 MT Network Connection", "8.3.0.0", vendor=0x8086)])]
+    mix, counts = run("DRIVER-MIX", vms)
+    assert mix == [] and counts == {"pass": 2, "finding": 0, "na": 0}
+
+
+def test_driver_mix_flags_a_non_suse_virtio_driver_by_vendor():
+    vms = [vm("a", drivers=[_agent("VirtIO Balloon Driver", "100.1", device=0x1045)])]
+    mix, counts = run("DRIVER-MIX", vms)
+    assert [(f.target, f.detail) for f in mix] == [("ns/a", "VirtIO Balloon Driver 100.1")]
+    assert counts["finding"] == 1
