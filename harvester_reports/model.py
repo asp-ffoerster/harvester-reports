@@ -114,6 +114,11 @@ class VMRecord:
     launcher_node_selector: Optional[Dict[str, str]] = None  # running virt-launcher pod
     launcher_affinity: Optional[List[List[dict]]] = None  # required nodeSelectorTerms
     backups: Optional[List[dict]] = None  # VirtualMachineBackup {"name", "type", "ready", "created"}
+    # 0.5.0: spec.domain.clock.timezone, and the guest's own time zone (WIN-CLOCK-UTC). The guest
+    # value comes only from the live guestosinfo subresource timezone field; a bundle never fills it.
+    clock_timezone: str = ""
+    guest_timezone_offset_seconds: Optional[int] = None
+    guest_timezone_zone: str = ""
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -208,7 +213,9 @@ def _vm_record(vm: dict, vmi: Optional[dict], config: dict) -> VMRecord:
     r.io_threads_policy = dom.get("ioThreadsPolicy", "")
     hyperv_cfg = (dom.get("features") or {}).get("hyperv") or {}
     r.hyperv = {k for k, v in hyperv_cfg.items() if not (isinstance(v, dict) and v.get("enabled") is False)}
-    r.timers = ((dom.get("clock") or {}).get("timer") or {})
+    clock = dom.get("clock") or {}
+    r.timers = clock.get("timer") or {}
+    r.clock_timezone = str(clock.get("timezone") or "")
     nets = {n.get("name"): (n.get("multus") or {}).get("networkName", "pod" if "pod" in n else "")
             for n in tmpl.get("networks") or []}
     for i in dev.get("interfaces") or []:
@@ -501,6 +508,11 @@ def build_model(snap: Snapshot, config: dict):
             r.os_version_id = str(os_.get("versionId") or "")
         if not r.os_kernel_release:
             r.os_kernel_release = str(os_.get("kernelRelease") or "")
+        tz = (g.get("osinfo") or {}).get("timezone") or {}
+        if tz.get("offset") is not None:
+            r.guest_timezone_offset_seconds = int(tz["offset"])
+        if tz.get("zone"):
+            r.guest_timezone_zone = str(tz["zone"])
         _classify_dc(r, config)
     _resolve_storage(vms, snap)
     _attach_runtime_objects(vms, vmis, snap)

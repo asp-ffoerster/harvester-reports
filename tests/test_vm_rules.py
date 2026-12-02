@@ -129,6 +129,35 @@ def test_disk_cache_policy_reads_disks_from_older_reports():
     assert check("DISK-CACHE-POLICY", win(disks=[{"name": "root", "kind": "disk", "bus": "virtio"}])) == "pass"
 
 
+def test_win_clock_utc_timezone_set_always_passes():
+    assert check("WIN-CLOCK-UTC", win(clock_timezone="Europe/Berlin")) == "pass"
+    # a non-zero guest offset would otherwise be a finding: an explicit VM timezone always passes
+    assert check("WIN-CLOCK-UTC", win(clock_timezone="Europe/Berlin", guest_timezone_offset_seconds=3600)) == "pass"
+
+
+def test_win_clock_utc_guest_offset_zero_passes():
+    assert check("WIN-CLOCK-UTC", win(clock_timezone="", guest_timezone_offset_seconds=0)) == "pass"
+
+
+def test_win_clock_utc_guest_offset_nonzero_is_a_finding():
+    vm = win(clock_timezone="", guest_timezone_offset_seconds=3600, guest_timezone_zone="W. Europe Standard Time")
+    res = RULES_BY_ID["WIN-CLOCK-UTC"].check(vm, DEFAULTS)
+    assert res.status == "finding"
+    assert "W. Europe Standard Time" in res.detail
+
+
+def test_win_clock_utc_unknown_guest_timezone_is_a_finding():
+    vm = win(clock_timezone="", guest_timezone_offset_seconds=None)
+    res = RULES_BY_ID["WIN-CLOCK-UTC"].check(vm, DEFAULTS)
+    assert res.status == "finding"
+    assert res.detail == "guest time zone not reported; no finding if the guest uses UTC or sets RealTimeIsUniversal=1"
+
+
+def test_win_clock_utc_scope():
+    assert check("WIN-CLOCK-UTC", win(os_family="linux", clock_timezone="")) == "pass"
+    assert check("WIN-CLOCK-UTC", win(os_family="unknown", clock_timezone="")) == "na"
+
+
 def test_invtsc_windows():
     assert check("INVTSC-WINDOWS", win(cpu_features=[{"name": "invtsc", "policy": "require"}])) == "finding"
     assert check("INVTSC-WINDOWS", win(cpu_features=[{"name": "invtsc", "policy": "force"}])) == "finding"

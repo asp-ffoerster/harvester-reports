@@ -254,6 +254,36 @@ def test_guest_osinfo_fills_the_version_fields():
     assert r.os_version_id == "11" and r.os_kernel_release == "22631"
 
 
+def test_clock_timezone_is_read_from_the_domain_clock():
+    vm = {"metadata": {"namespace": "ns", "name": "w"},
+          "spec": {"template": {"spec": {"domain": {"clock": {"timezone": "Europe/Berlin"}}}}}}
+    r = build_model(_snap_with_vm(vm), DEFAULTS)[0][0]
+    assert r.clock_timezone == "Europe/Berlin"
+
+
+def test_clock_timezone_absent_by_default():
+    vm = {"metadata": {"namespace": "ns", "name": "w"}, "spec": {"template": {"spec": {}}}}
+    r = build_model(_snap_with_vm(vm), DEFAULTS)[0][0]
+    assert r.clock_timezone == ""
+
+
+def test_guest_timezone_is_read_from_the_live_guestosinfo_subresource_only():
+    vm = {"metadata": {"namespace": "ns", "name": "app"}, "spec": {"template": {"spec": {}}}}
+    snap = _snap_with_vm(vm)
+    snap.guest[("ns", "app")] = {"osinfo": {"timezone": {"zone": "W. Europe Standard Time", "offset": 3600}}}
+    r = build_model(snap, DEFAULTS)[0][0]
+    assert r.guest_timezone_offset_seconds == 3600
+    assert r.guest_timezone_zone == "W. Europe Standard Time"
+
+
+def test_guest_timezone_unknown_without_live_guest_data():
+    # a bundle (or a VM whose guest agent never answered) never fills snap.guest: the field stays unknown
+    vm = {"metadata": {"namespace": "ns", "name": "app"}, "spec": {"template": {"spec": {}}}}
+    r = build_model(_snap_with_vm(vm), DEFAULTS)[0][0]
+    assert r.guest_timezone_offset_seconds is None
+    assert r.guest_timezone_zone == ""
+
+
 def test_new_cluster_facts():
     snap = Snapshot(source="test")
     _, c = build_model(snap, DEFAULTS)

@@ -8,6 +8,10 @@ KV_DISK = "https://kubevirt.io/user-guide/storage/disks_and_volumes/"
 QEMU_HV = "https://www.qemu.org/docs/master/system/i386/hyperv.html"
 LIBVIRT_DISK = "https://libvirt.org/formatdomain.html#hard-drives-floppy-disks-cdroms"
 RH_INVTSC = "https://bugzilla.redhat.com/show_bug.cgi?id=2100054"
+KV_CLOCK = "https://kubevirt.io/user-guide/compute/virtual_hardware/#clock"
+# the original troubleshoot URL for this topic (time-service-configuration-tools-settings) 404s;
+# this is its current location under the Windows Time Service docs, same content.
+MS_TIME = "https://learn.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-time-service-tools-and-settings"
 
 RECOMMENDED_HYPERV = ("relaxed", "vapic", "spinlocks", "vpindex", "synic", "synictimer", "ipi", "runtime", "reset")
 RECOMMENDED_TIMERS = {"hpet": {"present": False}, "hyperv": {}, "pit": {"tickPolicy": "delay"},
@@ -60,6 +64,27 @@ def _win_timers(vm, cfg):
     wrong = [t for t, v in RECOMMENDED_TIMERS.items()
             if t not in vm.timers or any((vm.timers[t] or {}).get(k) != x for k, x in v.items())]
     return bad("not as recommended: " + ", ".join(wrong)) if wrong else ok()
+
+
+def _utc_offset(seconds):
+    sign = "-" if seconds < 0 else "+"
+    hours, minutes = divmod(abs(seconds) // 60, 60)
+    return "%s%02d:%02d" % (sign, hours, minutes)
+
+
+def _win_clock_utc(vm, cfg):
+    out = _windows_scope(vm)
+    if out:
+        return out
+    if vm.clock_timezone:
+        return ok()
+    if vm.guest_timezone_offset_seconds is None:
+        return bad("guest time zone not reported; no finding if the guest uses UTC or sets RealTimeIsUniversal=1")
+    if vm.guest_timezone_offset_seconds == 0:
+        return ok()
+    return bad("guest reports %s (UTC%s) but the VM clock is UTC: wrong by that offset at every boot until "
+              "Windows Time corrects it" % (vm.guest_timezone_zone or "unknown zone",
+                                            _utc_offset(vm.guest_timezone_offset_seconds)))
 
 
 def _single_queue(vm, cfg):
@@ -162,6 +187,19 @@ VM_RULES = [
          "The recommended timers avoid HPET emulation and keep time stable under load.",
          "spec.template.spec.domain.clock.timer: hpet {present: false}, hyperv {}, pit {tickPolicy: delay}, rtc {tickPolicy: catchup}.",
          True, [SUSE_WIN], check=_win_timers),
+    Rule("WIN-CLOCK-UTC", "Windows VM clock presented in UTC", "warning", "Windows VMs",
+         "KubeVirt presents the RTC in UTC when spec.domain.clock is absent or set to utc; Windows reads the RTC "
+         "as local time unless the registry value HKLM\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation"
+         "\\RealTimeIsUniversal is set to 1, so every boot starts off by the guest's UTC offset (one hour behind "
+         "in CET, two in CEST) until Windows Time corrects it; a member server syncing from a domain controller "
+         "runs with a wrong clock until it reaches it (Kerberos tolerates 5 minutes). Checked against the guest's "
+         "own time zone, reported only by a connected live guest agent (never from a support bundle): a zero "
+         "offset passes, and an unreported guest time zone is a finding since RealTimeIsUniversal cannot be "
+         "checked from here.",
+         "Set spec.template.spec.domain.clock.timezone to the guest's IANA zone (for example Europe/Berlin) with "
+         "a restart from Harvester, or set RealTimeIsUniversal=1 in the guest; do not change the clock of a VM "
+         "whose guest already compensates.",
+         True, [KV_CLOCK, MS_TIME], check=_win_clock_utc),
     Rule("NET-SINGLE-QUEUE", "Single network queue on a multi-vCPU VM", "info", "VMs with 4 vCPU or more",
          "With one queue, all receive traffic goes through one vCPU and one vhost thread; bursts cause drops.",
          "spec.template.spec.domain.devices.networkInterfaceMultiqueue: true (pilot first).",

@@ -15,6 +15,7 @@ items:
           cpu: {sockets: 1, cores: 2, threads: 1, model: Cascadelake-Server}
           memory: {guest: 4Gi}
           features: {acpi: {}}
+          clock: {timezone: Europe/Berlin}
           resources:
             limits: {cpu: "2", memory: 5Gi}
             requests: {cpu: 125m, memory: 3Gi}

@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
+## [0.5.0] - unreleased
+
+### Added
+
+- `WIN-CLOCK-UTC`: warning when a Windows VM has no `spec.domain.clock.timezone` and its guest
+  reports a non-zero UTC offset (or none at all, from a bundle or without a connected guest
+  agent), since KubeVirt otherwise presents the RTC in UTC and Windows reads it as local time
+  until Windows Time corrects it at each boot. New VM fields `clock_timezone` and the live-only
+  `guest_timezone_offset_seconds` / `guest_timezone_zone` (from the `guestosinfo` subresource's
+  `timezone` field).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

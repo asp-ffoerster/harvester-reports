@@ -184,6 +184,7 @@ needs a guest or VM restart.
 | `VM-RESTART-REQUIRED` | VM spec changes waiting for a restart | info | [link](https://kubevirt.io/user-guide/user_workloads/vm_rollout_strategies/) |
 | `VMI-OUTDATED-LAUNCHER` | VM still running an outdated virt-launcher image | warning | [link](https://kubevirt.io/user-guide/cluster_admin/updating_and_deletion/) |
 | `VMI-PAUSED-OR-ERROR` | VM paused on I/O error or in an error state | critical | [link](https://kubevirt.io/user-guide/user_workloads/lifecycle/) |
+| `WIN-CLOCK-UTC` | Windows VM clock presented in UTC | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/#clock) |
 | `WIN-HYPERV` | Windows without the recommended Hyper-V enlightenments | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
 | `WIN-LEFTOVER-DEVICES` | Windows VM with leftover installation devices | info | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `WIN-MEMORY-HOTPLUG-NO-DRIVER` | Windows VM with memory hot-added without a guest driver | warning | [link](https://kubevirt.io/user-guide/compute/memory_hotplug/) |
@@ -255,6 +256,11 @@ Where some rules get their data:
   Server 2025 and later (same detection as `WIN-VBS-NESTED`: build 22000 or later, or the name) and
   is not evaluable without a build or a name. `WIN-SQL-*` cannot see whether SQL Server is
   installed: they flag Windows VMs whose topology would limit or block it.
+- `WIN-CLOCK-UTC` passes outright when `spec.template.spec.domain.clock.timezone` is set; otherwise
+  it compares against the guest's own time zone, which comes only from the live `guestosinfo`
+  subresource (its `timezone.offset`, in seconds): not available from a bundle or when the guest
+  agent never answered, in which case the VM is a finding rather than not evaluable, since
+  `RealTimeIsUniversal` cannot be checked from here either.
 - The storage rules follow each VM disk through its volume claim to the storage class and, for
   Longhorn, to the Longhorn volume (replica count, robustness); CD-ROMs are ignored.
   `BACKUP-COVERAGE` and `SNAPSHOT-ACCUMULATION` measure ages from the capture time (the time in
