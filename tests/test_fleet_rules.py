@@ -301,10 +301,19 @@ def test_driver_outdated_reports_one_line_per_family():
 
 
 def test_driver_mix_ignores_drivers_of_emulated_non_virtio_devices():
+    # Neither VM has a VMDP or virtio driver entry to compare: not evaluable, not a silent pass.
     vms = [vm("a", drivers=[_agent("Intel(R) PRO/1000 MT Network Connection", "8.4.13.0", vendor=0x8086)]),
            vm("b", drivers=[_agent("Intel(R) PRO/1000 MT Network Connection", "8.3.0.0", vendor=0x8086)])]
     mix, counts = run("DRIVER-MIX", vms)
-    assert mix == [] and counts == {"pass": 2, "finding": 0, "na": 0}
+    assert mix == [] and counts == {"pass": 0, "finding": 0, "na": 2}
+
+
+def test_driver_mix_is_evaluable_when_only_some_entries_are_emulated():
+    # "a" has one emulated (ignored) entry and one meaningful VMDP entry: evaluable, not na.
+    vms = [vm("a", drivers=[_agent("Intel(R) PRO/1000 MT Network Connection", "8.4.13.0", vendor=0x8086),
+                            _agent("SUSE Network Driver for Windows", "2.6.1.51")])]
+    mix, counts = run("DRIVER-MIX", vms)
+    assert mix == [] and counts == {"pass": 1, "finding": 0, "na": 0}
 
 
 def test_driver_mix_flags_a_non_suse_virtio_driver_by_vendor():
@@ -322,3 +331,25 @@ def test_vmdp_latest_covers_every_driver_of_vmdp_2_5_5_3():
              _agent("SUSE Serial Driver for Windows", "1.0.1.14")]
     old, _ = run("DRIVER-OUTDATED", [vm("a", drivers=older)])
     assert [f.detail for f in old] == ["SUSE Bus/Balloon Driver 2.6.0.10 < 2.6.0.14; SUSE SCSI Driver 1.0.1.9 < 1.0.1.18"]
+
+
+def test_driver_outdated_na_when_no_entry_matches_a_known_family():
+    # Agent data is present but none of it is a VMDP/virtio driver this rule can judge.
+    vms = [vm("a", drivers=[_agent("Intel(R) PRO/1000 MT Network Connection", "8.4.13.0", vendor=0x8086)])]
+    old, counts = run("DRIVER-OUTDATED", vms)
+    assert old == [] and counts == {"pass": 0, "finding": 0, "na": 1}
+
+
+def test_driver_outdated_skips_entries_with_an_empty_version():
+    # An empty driver-version must not produce a false "X < latest" and must not count as a match
+    # on its own: a VM with only such an entry is not evaluable.
+    vms = [vm("a", drivers=[_agent("SUSE Block Driver for Windows", "")])]
+    old, counts = run("DRIVER-OUTDATED", vms)
+    assert old == [] and counts == {"pass": 0, "finding": 0, "na": 1}
+
+
+def test_driver_outdated_passes_on_a_real_match_despite_an_unversioned_entry():
+    vms = [vm("a", drivers=[_agent("SUSE Block Driver for Windows", ""),
+                            _agent("SUSE Network Driver for Windows", "2.6.1.51")])]
+    old, counts = run("DRIVER-OUTDATED", vms)
+    assert old == [] and counts == {"pass": 1, "finding": 0, "na": 0}

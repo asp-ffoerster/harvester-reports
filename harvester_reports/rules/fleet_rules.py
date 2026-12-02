@@ -81,13 +81,16 @@ def _driver_mix(vms, cluster, cfg):
     versions = defaultdict(set)
     findings = []
     vms_with_findings = set()
+    vms_with_family = set()  # VMs with at least one VMDP or virtio entry this rule can judge
     for i, vm in enumerate(with_data):
         for d in vm.drivers:
             fam = _family(d)
             if fam == NON_SUSE:
+                vms_with_family.add(i)
                 findings.append(Finding("DRIVER-MIX", "info", "%s/%s" % vm.key, "%s %s" % (d["name"], d["version"])))
                 vms_with_findings.add(i)
             elif fam is not None:
+                vms_with_family.add(i)
                 versions[fam].add(d["version"])
     for fam, vers in versions.items():
         if len(vers) > 1:
@@ -98,9 +101,11 @@ def _driver_mix(vms, cluster, cfg):
                 for d in vm.drivers:
                     if _family(d) == fam:
                         vms_with_findings.add(i)
-    pass_count = len(with_data) - len(vms_with_findings)
+    evaluable = len(vms_with_family)
+    pass_count = evaluable - len(vms_with_findings)
     finding_count = len(vms_with_findings)
-    na_count = len(vms) - len(with_data)
+    # No data at all, or data with no VMDP/virtio entry to compare: not evaluable, not a pass.
+    na_count = len(vms) - evaluable
     return findings, _counts(pass_count, finding_count, na_count)
 
 
@@ -110,13 +115,20 @@ def _driver_outdated(vms, cluster, cfg):
         if not vm.drivers:
             n += 1
             continue
-        old = []
+        old, matched = [], False
         for d in vm.drivers:
+            if not d["version"]:
+                continue  # an empty driver-version would otherwise look "older than everything"
             for fam, latest in cfg["vmdp_latest"].items():
+                if fam not in d["name"]:
+                    continue
+                matched = True
                 line = "%s %s < %s" % (fam, d["version"], latest)
-                if fam in d["name"] and version_tuple(d["version"]) < version_tuple(latest) and line not in old:
+                if version_tuple(d["version"]) < version_tuple(latest) and line not in old:
                     old.append(line)
-        if old:
+        if not matched:
+            n += 1  # no entry this rule can judge: not evaluable, not a silent pass
+        elif old:
             findings.append(Finding("DRIVER-OUTDATED", "info", "%s/%s" % vm.key, "; ".join(old)))
         else:
             p += 1
