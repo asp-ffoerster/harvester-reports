@@ -276,6 +276,25 @@ def test_guest_timezone_is_read_from_the_live_guestosinfo_subresource_only():
     assert r.guest_timezone_zone == "W. Europe Standard Time"
 
 
+def test_guest_timezone_string_as_returned_by_kubevirt():
+    # real guestosinfo reply (KubeVirt 1.8, Windows guest): "timezone" is a "<zone>, <offset>" string
+    vm = {"metadata": {"namespace": "ns", "name": "app"}, "spec": {"template": {"spec": {}}}}
+    snap = _snap_with_vm(vm)
+    snap.guest[("ns", "app")] = {"osinfo": {"timezone": "Romance Standard Time, 3600"}}
+    r = build_model(snap, DEFAULTS)[0][0]
+    assert r.guest_timezone_offset_seconds == 3600
+    assert r.guest_timezone_zone == "Romance Standard Time"
+
+
+def test_guest_timezone_malformed_string_stays_unknown():
+    vm = {"metadata": {"namespace": "ns", "name": "app"}, "spec": {"template": {"spec": {}}}}
+    snap = _snap_with_vm(vm)
+    snap.guest[("ns", "app")] = {"osinfo": {"timezone": "UTC"}}
+    r = build_model(snap, DEFAULTS)[0][0]
+    assert r.guest_timezone_offset_seconds is None
+    assert r.guest_timezone_zone == "UTC"
+
+
 def test_guest_timezone_unknown_without_live_guest_data():
     # a bundle (or a VM whose guest agent never answered) never fills snap.guest: the field stays unknown
     vm = {"metadata": {"namespace": "ns", "name": "app"}, "spec": {"template": {"spec": {}}}}

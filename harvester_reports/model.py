@@ -515,6 +515,29 @@ def _attach_drivers(vms, snap: Snapshot) -> None:
             r.drivers_reason = snap.drivers_reason.get(r.key) or (DRIVERS_NOT_RUNNING if not r.running else "not collected")
 
 
+def _guest_timezone(tz):
+    """Zone name and UTC offset (seconds) from the guestosinfo "timezone" field.
+
+    KubeVirt returns a "<zone>, <offset>" string (e.g. "Romance Standard Time, 3600"); a mapping with
+    zone/offset keys is accepted too. Anything unparseable leaves the offset unknown."""
+    if isinstance(tz, dict):
+        off = tz.get("offset")
+        try:
+            off = int(off) if off is not None else None
+        except (TypeError, ValueError):
+            off = None
+        return str(tz.get("zone") or ""), off
+    if not isinstance(tz, str) or not tz.strip():
+        return "", None
+    zone, sep, off = tz.rpartition(",")
+    if not sep:
+        return tz.strip(), None
+    try:
+        return zone.strip(), int(off.strip())
+    except ValueError:
+        return tz.strip(), None
+
+
 def build_model(snap: Snapshot, config: dict):
     vmis = {(o["metadata"].get("namespace"), o["metadata"]["name"]): o
             for o in snap.objects.get("VirtualMachineInstance", [])}
@@ -538,11 +561,11 @@ def build_model(snap: Snapshot, config: dict):
             r.os_version_id = str(os_.get("versionId") or "")
         if not r.os_kernel_release:
             r.os_kernel_release = str(os_.get("kernelRelease") or "")
-        tz = (g.get("osinfo") or {}).get("timezone") or {}
-        if tz.get("offset") is not None:
-            r.guest_timezone_offset_seconds = int(tz["offset"])
-        if tz.get("zone"):
-            r.guest_timezone_zone = str(tz["zone"])
+        zone, offset = _guest_timezone((g.get("osinfo") or {}).get("timezone"))
+        if offset is not None:
+            r.guest_timezone_offset_seconds = offset
+        if zone:
+            r.guest_timezone_zone = zone
         _classify_dc(r, config)
     _resolve_storage(vms, snap)
     _attach_runtime_objects(vms, vmis, snap)
