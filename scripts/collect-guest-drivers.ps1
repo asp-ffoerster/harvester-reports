@@ -7,7 +7,12 @@
     Read-only: it queries Win32_PnPSignedDriver and prints one row per signed driver of a virtio
     PCI device (vendor 1AF4 or 1B36) or of a driver provided by SUSE or Red Hat:
 
-        namespace,vm,driver_name,driver_version,driver_date
+        namespace,vm,driver_name,driver_version,driver_date,vendor_id,device_id
+
+    vendor_id and device_id are parsed from the driver's HardwareID (PCI\VEN_xxxx&DEV_xxxx...)
+    when present, so a CSV entry carries the same PCI identity as one collected live through the
+    guest agent; left blank when the HardwareID has no VEN_/DEV_ pair (the loader accepts the
+    columns being empty or absent).
 
     It changes nothing on the guest and needs no cluster permission. Use it when the live
     collection through the guest agent (--collect-guest-drivers, which needs pods/exec) is not
@@ -34,7 +39,9 @@
 
 .PARAMETER OutFile
     Write the rows to this file (UTF-8 without BOM, so files can be concatenated) instead of
-    the standard output.
+    the standard output. Always use this parameter rather than redirecting or piping the output
+    to a file yourself: in Windows PowerShell 5.1, `>` and a file redirection both default to
+    UTF-16LE, which the drivers CSV loader (UTF-8 or ASCII) cannot read.
 
 .PARAMETER NoHeader
     Omit the header line, to append the rows to another file.
@@ -63,9 +70,21 @@ function Test-GuestDriver($Driver) {
     return ($hardwareIds -match 'PCI\\VEN_(1AF4|1B36)') -or ($provider -match 'SUSE|Red Hat')
 }
 
+function Get-PciIds([string[]]$HardwareIds) {
+    foreach ($id in $HardwareIds) {
+        if ($id -match 'VEN_([0-9A-Fa-f]{4})&DEV_([0-9A-Fa-f]{4})') {
+            return [PSCustomObject]@{
+                VendorId = ('0x' + $Matches[1].ToLower())
+                DeviceId = ('0x' + $Matches[2].ToLower())
+            }
+        }
+    }
+    return [PSCustomObject]@{ VendorId = ''; DeviceId = '' }
+}
+
 $rows = New-Object System.Collections.Generic.List[string]
 if (-not $NoHeader) {
-    $rows.Add('namespace,vm,driver_name,driver_version,driver_date')
+    $rows.Add('namespace,vm,driver_name,driver_version,driver_date,vendor_id,device_id')
 }
 
 $drivers = Get-CimInstance -ClassName Win32_PnPSignedDriver |
@@ -78,7 +97,9 @@ foreach ($driver in $drivers) {
         $date = ([datetime]$driver.DriverDate).ToUniversalTime().ToString('yyyy-MM-dd',
             [System.Globalization.CultureInfo]::InvariantCulture)
     }
-    $fields = @($Namespace, $VmName, [string]$driver.DeviceName, [string]$driver.DriverVersion, $date)
+    $pci = Get-PciIds @($driver.HardWareID)
+    $fields = @($Namespace, $VmName, [string]$driver.DeviceName, [string]$driver.DriverVersion, $date,
+        $pci.VendorId, $pci.DeviceId)
     $line = ($fields | ForEach-Object { ConvertTo-CsvField $_ }) -join ','
     # one row per driver: two disks give two identical block driver rows
     if (-not $seen.ContainsKey($line)) {

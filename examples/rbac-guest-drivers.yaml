@@ -1,10 +1,9 @@
 # Optional, for --collect-guest-drivers only: apply it IN ADDITION to rbac-readonly.yaml.
 # It grants exec into pods, which is needed to run one fixed, read-only libvirt query
-# (virsh qemu-agent-command <domain> {"execute":"guest-get-devices"}) in the compute container of
-# each virt-launcher pod. The tool refuses any other command, and nothing runs in the guest OS
-# itself (no guest-exec). Kubernetes RBAC cannot restrict exec to one command or container: this
-# permission is wider than what the tool uses. Remove the binding after the audit, or bind the
-# ClusterRole with a RoleBinding in each namespace that runs VMs instead of cluster-wide.
+# (virsh qemu-agent-command --timeout 10 <domain> {"execute":"guest-get-devices"}) in the compute
+# container of each virt-launcher pod. The tool refuses any other command, and nothing runs in the
+# guest OS itself (no guest-exec). Kubernetes RBAC cannot restrict exec to one command or
+# container: this permission is wider than what the tool uses. Remove the binding after the audit.
 #
 # Verbs: kubectl authorizes exec as "create" on pods/exec (SPDY, and the WebSocket upgrade from
 # Kubernetes 1.35); with kubectl 1.30 or later against an older API server, the WebSocket upgrade
@@ -17,9 +16,24 @@ rules:
   resources: [pods/exec]
   verbs: [create, get]
 ---
+# Active example: a namespaced RoleBinding, so exec is granted only in the namespace that runs the
+# VMs to audit, not cluster-wide. Repeat this RoleBinding (same roleRef, same subjects) in every
+# namespace that has VMs to examine; a Forbidden in a namespace without one stops only that
+# namespace, the others are still tried. Remove the binding after the audit.
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata: {name: harvester-reports-guest-drivers}
+kind: RoleBinding
+metadata: {name: harvester-reports-guest-drivers, namespace: default}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: harvester-reports-guest-drivers}
 subjects:
 - {kind: ServiceAccount, name: harvester-reports, namespace: default}
+#
+# Cluster-wide alternative, commented out by default: a ClusterRoleBinding grants exec in every
+# namespace, including kube-system and cattle-system, where pods/exec reaches control-plane and
+# Rancher agent containers and is close to cluster-admin. Only uncomment it when the namespaces
+# running VMs cannot be enumerated ahead of time, and remove it again right after the audit.
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: ClusterRoleBinding
+# metadata: {name: harvester-reports-guest-drivers}
+# roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: harvester-reports-guest-drivers}
+# subjects:
+# - {kind: ServiceAccount, name: harvester-reports, namespace: default}
