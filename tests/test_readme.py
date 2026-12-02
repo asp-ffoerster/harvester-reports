@@ -59,3 +59,29 @@ def test_readme_documents_the_api_and_merge():
         assert name in text, name
     assert "## Multi-cluster report" in text and "harvester-reports merge" in text
 
+
+def test_readme_guest_drivers_section_matches_the_real_exec_command():
+    text = _readme()
+    section = text[text.index("### Guest drivers"):text.index("## Bundle audit")]
+    # the agent call carries its own libvirt timeout
+    assert "qemu-agent-command --timeout 10" in section
+    # `virsh list --name` runs once per VM needing the fallback, not once for the whole audit
+    assert "once to find the domain if the KubeVirt" not in section
+    assert re.search(r"once per VM", section)
+    # a Forbidden stops only the namespace it came from, not the whole audit
+    assert "no other VM is tried" not in section
+    assert "namespace" in section.split("exec_forbidden")[1][:200]
+
+
+def test_readme_documents_an_unknown_guest_os_is_still_queried():
+    text = _readme()
+    section = text[text.index("### Guest drivers"):text.index("## Bundle audit")]
+    assert "guest_drivers_failed" in section
+    assert re.search(r"unknown", section, re.I)
+
+
+def test_readme_documents_the_drivers_csv_cluster_column_behaviour():
+    text = _readme()
+    section = text[text.index("## Optional inputs"):text.index("## Multi-cluster report")]
+    assert "cluster" in section and "--cluster-name" in section
+

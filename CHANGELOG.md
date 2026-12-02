@@ -12,19 +12,29 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 
 - Guest driver collection through the guest agent, opt-in: `--collect-guest-drivers` (library
   `audit(..., collect_guest_drivers=False)`, live only, `ConfigError` with a bundle) runs, for each
-  running Windows VM with a connected guest agent, one fixed read-only query in the compute
-  container of its virt-launcher pod (`virsh qemu-agent-command <namespace>_<vm>
-  '{"execute":"guest-get-devices"}'`, `virsh list --name` as a fallback to find the domain), with
-  the live source's explicit kubeconfig and minimal environment, a timeout per call and at most 8
-  calls in parallel. Nothing runs in the guest OS. The exec runner refuses any other command.
-  Failures are partial errors for that VM (new codes `guest_drivers_failed`, and
-  `exec_forbidden`, after which no other VM is tried). It needs `pods/exec`, granted by the new,
-  separate `examples/rbac-guest-drivers.yaml`; `examples/rbac-readonly.yaml` stays read-only.
+  running Windows VM with a connected guest agent (including one whose OS is not yet known: it is
+  still queried, a Linux guest then shows up as `guest_drivers_failed`), one fixed read-only query
+  in the compute container of its virt-launcher pod (`virsh qemu-agent-command --timeout 10
+  <namespace>_<vm> '{"execute":"guest-get-devices"}'`, `virsh list --name` as a fallback, once per
+  VM that needs it, to find the domain, its result checked against a plain domain name pattern),
+  with the live source's explicit kubeconfig and minimal environment, a timeout per call shorter
+  than the read (`get`) timeout by default (30 s, a constant) and at most 8 calls in parallel.
+  Nothing runs in the guest OS. The exec runner refuses any other command. Failures are partial
+  errors for that VM (new codes `guest_drivers_failed`, and `exec_forbidden`, after which no other
+  VM in that namespace is tried; another namespace is still attempted). It needs `pods/exec`,
+  granted by the new, separate `examples/rbac-guest-drivers.yaml` (a namespaced `RoleBinding` by
+  default, a commented-out cluster-wide `ClusterRoleBinding` as an alternative);
+  `examples/rbac-readonly.yaml` stays read-only.
 - `scripts/collect-guest-drivers.ps1`: read-only PowerShell 5.1 collector, run in each Windows
   guest, that writes `--drivers-csv` rows (virtio, SUSE and Red Hat drivers from
-  `Win32_PnPSignedDriver`), for audits without `pods/exec` or from a bundle.
+  `Win32_PnPSignedDriver`, including vendor_id/device_id parsed from the driver's HardwareID), for
+  audits without `pods/exec` or from a bundle.
 - `--drivers-csv` accepts optional `driver_date`, `vendor_id` and `device_id` columns; with
-  `--collect-guest-drivers` the CSV wins for the VMs it lists.
+  `--collect-guest-drivers` the CSV wins for the VMs it lists. A leading `cluster` column (as
+  written by `drivers.csv`) filters to `--cluster-name` when given, so a multi-cluster
+  `drivers.csv` fed back to one named audit does not cross-apply a VM's drivers to a same-named VM
+  in another cluster; a value escaped by `render_csv` against formula injection (a name or version
+  starting with `=+-@`) is unescaped back on load.
 - Report: a "Guest drivers" HTML section (VMs per driver version against the latest known
   version, mixed versions, a filterable per-VM table, VMs without driver data and why) and a new
   `drivers.csv` (`cluster, namespace, vm, driver_name, driver_version, driver_date, vendor_id,
@@ -38,8 +48,10 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 - `DRIVER-MIX` no longer compares drivers of emulated non-virtio devices reported by the guest
   agent (an e1000 NIC driver is out of the VMDP scope) and treats any virtio driver (PCI vendor
   `0x1af4` / `0x1b36`) not named `SUSE ...` as non-SUSE; `DRIVER-OUTDATED` reports each driver
-  family once per VM instead of once per device. Both were checked against the real driver names
-  of VMDP 2.5.5.3 (`SUSE Block Driver for Windows` and siblings).
+  family once per VM instead of once per device, and skips an entry with an empty driver-version
+  (it no longer produces a false "X < latest"). A VM with driver data but no VMDP/virtio entry to
+  judge is now `na` on both rules instead of a silent `pass`. Both were checked against the real
+  driver names of VMDP 2.5.5.3 (`SUSE Block Driver for Windows` and siblings).
 - `render_csv` returns a third file, `drivers.csv`.
 - `vmdp_latest` default now also covers the other drivers of VMDP 2.5.5.3, the latest official
   release: `SUSE Bus/Balloon Driver` 2.6.0.14, `SUSE SCSI Driver` 1.0.1.18, `SUSE Serial Driver`

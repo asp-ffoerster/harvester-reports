@@ -104,22 +104,33 @@ other call, no shell, a timeout per call and at most 8 calls in parallel:
 
 ```bash
 kubectl exec -n <namespace> <virt-launcher pod> -c compute -- \
-  virsh qemu-agent-command <namespace>_<vm> '{"execute":"guest-get-devices"}'
+  virsh qemu-agent-command --timeout 10 <namespace>_<vm> '{"execute":"guest-get-devices"}'
 ```
 
-(`virsh list --name` is used once to find the domain if the KubeVirt `<namespace>_<vm>` name is
-not found). `guest-get-devices` only reads the device list; no command runs in the Windows guest
-(no `guest-exec`), and the code refuses any other `exec` command before it reaches `kubectl`.
-Linux guests are skipped (the agent implements this command on Windows only).
+(`virsh list --name` is run once per VM needing the fallback, when the KubeVirt `<namespace>_<vm>`
+domain name is not found). `--timeout 10` is libvirt's own timeout on the guest agent call, so a
+guest agent that never answers cannot hold the `virsh` process, and libvirt's agent lock on the
+domain, open forever; the `kubectl exec` call itself has a shorter timeout than a normal `get` call
+(30 s by default, a constant in `sources/live.py`, capped to the `--kubeconfig` read timeout if
+that is smaller) for the same reason. `guest-get-devices` only reads the device list; no command
+runs in the Windows guest (no `guest-exec`), and the code refuses any other `exec` command, and any
+unexpected libvirt domain name coming back from the fallback listing, before it reaches `kubectl`.
+A VM whose guest OS is unknown (not yet reported) is still queried; if it turns out to
+be a Linux guest, the command is not implemented there and the VM is reported as
+`guest_drivers_failed`, the same as any other guest agent command it does not support. A guest
+already known to be Linux is skipped (the agent implements this command on Windows only).
 
 Why it needs more than the read-only role: the guest agent is reachable only through libvirt
 inside the virt-launcher pod, and Kubernetes has no read-only API for it, so this needs `create`
 (and `get`, for the WebSocket transport of recent `kubectl` against an older API server) on
 `pods/exec`, granted separately by `examples/rbac-guest-drivers.yaml`. RBAC cannot restrict exec to
-one command, so this permission is wider than what the tool uses: bind it only for the audit, or
-per namespace with a `RoleBinding`. Without it, the first attempt fails with `exec_forbidden`, no
-other VM is tried, and the report says why driver data is missing. Any other per-VM failure (agent
-not answering, command not supported, timeout) is a partial error for that VM only.
+one command, so this permission is wider than what the tool uses: the example binds it with a
+namespaced `RoleBinding` (repeat it in every namespace that runs VMs to audit), not cluster-wide;
+remove the binding(s) after the audit. Without it, the first attempt in a namespace fails with
+`exec_forbidden` and stops only that namespace (another namespace, for instance with its own
+`RoleBinding`, is still tried), and the report says why driver data is missing for the VMs that
+were skipped. Any other per-VM failure (agent not answering, command not supported, timeout) is a
+partial error for that VM only.
 
 Without `pods/exec`, collect the same inventory from the guests with
 `scripts/collect-guest-drivers.ps1` and pass it with `--drivers-csv` (see
@@ -148,7 +159,11 @@ cannot be queried from a bundle: the report says so, and `--drivers-csv` supplie
   `-OutFile`, `-NoHeader` to concatenate files; Quickstart in its header). It feeds the guest
   drivers section and the driver mix and outdated driver rules. With `--collect-guest-drivers`
   too, the CSV wins for the VMs it lists (explicit operator input); each driver entry records its
-  source (`agent` or `csv`).
+  source (`agent` or `csv`). A CSV with a leading `cluster` column (as `drivers.csv` from a merged,
+  multi-cluster report has) is filtered to that column's value when `--cluster-name` is given, so
+  feeding a multi-cluster `drivers.csv` back to a single named audit does not apply another
+  cluster's row to a same-named VM; without `--cluster-name` every row is used regardless of its
+  `cluster` column, keyed by `namespace,vm` only.
 - `--prometheus URL --prometheus-token-file FILE --window 24h`: reads CPU throttling, vCPU delay
   and RX drop counters from the Prometheus of Rancher Monitoring, as instant queries whose rate or
   increase is computed over the given window, with a bearer token read from `FILE`. Read-only
