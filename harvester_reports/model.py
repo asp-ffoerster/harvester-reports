@@ -119,6 +119,9 @@ class VMRecord:
     clock_timezone: str = ""
     guest_timezone_offset_seconds: Optional[int] = None
     guest_timezone_zone: str = ""
+    # VMI status launcherContainerImageVersion (WIN-CLOCK-UTC): the VMI is read in full, live and
+    # from a bundle, so this needs no extra collection; "" when not running or not reported.
+    launcher_image: str = ""
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -276,6 +279,7 @@ def _runtime_fields(r: VMRecord, vm: dict, vmi: dict, tmpl: dict, dom: dict, dev
             if not r.live_migratable:
                 r.not_migratable_reason = ": ".join(x for x in (lm.get("reason"), lm.get("message")) if x)
         r.outdated_launcher = "kubevirt.io/outdatedLauncherImage" in ((vmi.get("metadata") or {}).get("labels") or {})
+        r.launcher_image = str(status.get("launcherContainerImageVersion") or "")
     hot = _condition(conditions, "HotMemoryChange")
     r.hot_memory_change = bool(hot and hot.get("status") == "True")
     mig = status.get("migrationState") or {}

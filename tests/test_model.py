@@ -284,6 +284,25 @@ def test_guest_timezone_unknown_without_live_guest_data():
     assert r.guest_timezone_zone == ""
 
 
+def test_launcher_image_is_read_from_the_vmi_status():
+    # the VMI is read in full, live and from a bundle: no new collection needed for this field
+    vm = {"metadata": {"namespace": "ns", "name": "w"}, "spec": {"template": {"spec": {}}}}
+    vmi = {"metadata": {"namespace": "ns", "name": "w"},
+           "status": {"phase": "Running",
+                     "launcherContainerImageVersion": "registry.suse.com/suse/sles/16.0/virt-launcher:1.8.4-11.23"}}
+    r = build_model(_snap_with_vm(vm, vmi), DEFAULTS)[0][0]
+    assert r.launcher_image == "registry.suse.com/suse/sles/16.0/virt-launcher:1.8.4-11.23"
+
+
+def test_launcher_image_unknown_when_not_running_or_not_reported():
+    vm = {"metadata": {"namespace": "ns", "name": "w"}, "spec": {"template": {"spec": {}}}}
+    r = build_model(_snap_with_vm(vm), DEFAULTS)[0][0]
+    assert r.launcher_image == ""
+    vmi = {"metadata": {"namespace": "ns", "name": "w"}, "status": {"phase": "Running"}}
+    r = build_model(_snap_with_vm(vm, vmi), DEFAULTS)[0][0]
+    assert r.launcher_image == ""
+
+
 def test_new_cluster_facts():
     snap = Snapshot(source="test")
     _, c = build_model(snap, DEFAULTS)

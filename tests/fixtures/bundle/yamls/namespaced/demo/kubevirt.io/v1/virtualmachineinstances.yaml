@@ -14,6 +14,7 @@ items:
     - {type: LiveMigratable, status: "True"}
     guestOSInfo: {id: mswindows, prettyName: Windows Server 2022 Standard}
     memory: {guestAtBoot: 4Gi, guestCurrent: 4Gi, guestRequested: 4Gi}
+    launcherContainerImageVersion: "registry.suse.com/suse/sles/16.0/virt-launcher:1.8.4-11.23"
 - metadata: {name: win-legacy, namespace: demo}
   status:
     phase: Running

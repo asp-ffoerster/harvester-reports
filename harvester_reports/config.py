@@ -21,6 +21,10 @@ DEFAULTS = {
     "node_memory_ratio_warn": 0.9,
     # latest known SUSE VMDP driver versions (name substring -> version)
     "vmdp_latest": {"SUSE Network Driver": "2.6.1.51", "SUSE Block Driver": "2.6.0.24"},
+    # virt-launcher images known to ship no /usr/share/zoneinfo, so spec.domain.clock.timezone
+    # silently falls back to UTC (WIN-CLOCK-UTC); matched by registry/repository prefix against
+    # the VMI status launcherContainerImageVersion. Measured on Harvester 1.9.1 (KubeVirt 1.8.4).
+    "launcher_images_without_tzdata": ["registry.suse.com/suse/sles/16.0/virt-launcher:"],
     "backup_max_age_days": 7,
     "migration_failure_max_age_days": 7,
     "snapshot_max_age_days": 30,

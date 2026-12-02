@@ -256,10 +256,17 @@ Where some rules get their data:
   Server 2025 and later (same detection as `WIN-VBS-NESTED`: build 22000 or later, or the name) and
   is not evaluable without a build or a name. `WIN-SQL-*` cannot see whether SQL Server is
   installed: they flag Windows VMs whose topology would limit or block it.
-- `WIN-CLOCK-UTC` passes outright when `spec.template.spec.domain.clock.timezone` is set; otherwise
-  it compares against the guest's own time zone, which comes only from the live `guestosinfo`
-  subresource (its `timezone.offset`, in seconds): not available from a bundle or when the guest
-  agent never answered, in which case the VM is a finding rather than not evaluable, since
+- `WIN-CLOCK-UTC`'s primary fix is `RealTimeIsUniversal=1` in the guest registry (a guest reboot
+  applies it, verified in lab on Harvester 1.9.1 / Windows Server 2025); `spec.template.spec.domain
+  .clock.timezone` is checked too, but is trusted only on a virt-launcher image known to ship time
+  zone data. `config.yaml`'s `launcher_images_without_tzdata` (default: the Harvester 1.9.x
+  sles/16.0 image, matched by registry/repository prefix against the VMI status
+  `launcherContainerImageVersion`) turns a timezone set on a listed image into a finding instead of
+  a pass, since that image silently falls back to UTC; an image outside the list, or unknown (VM
+  not running, or the field not reported), is a plain pass. Absent a VM timezone, it compares
+  against the guest's own time zone, which comes only from the live `guestosinfo` subresource (its
+  `timezone.offset`, in seconds): not available from a bundle or when the guest agent never
+  answered, in which case the VM is a finding rather than not evaluable, since
   `RealTimeIsUniversal` cannot be checked from here either.
 - The storage rules follow each VM disk through its volume claim to the storage class and, for
   Longhorn, to the Longhorn volume (replica count, robustness); CD-ROMs are ignored.

@@ -72,11 +72,22 @@ def _utc_offset(seconds):
     return "%s%02d:%02d" % (sign, hours, minutes)
 
 
+def _launcher_lacks_tzdata(vm, cfg):
+    """True only when the launcher image is known (reported by a running VMI) and matches a
+    registry/repository prefix listed in launcher_images_without_tzdata; an unknown image (VM not
+    running, or the field was not reported) is not assumed to be one of them."""
+    return bool(vm.launcher_image) and any(vm.launcher_image.startswith(p)
+                                           for p in cfg["launcher_images_without_tzdata"])
+
+
 def _win_clock_utc(vm, cfg):
     out = _windows_scope(vm)
     if out:
         return out
     if vm.clock_timezone:
+        if _launcher_lacks_tzdata(vm, cfg):
+            return bad("clock.timezone is ignored by this virt-launcher image (no time zone data); "
+                      "the guest boots with a UTC clock")
         return ok()
     if vm.guest_timezone_offset_seconds is None:
         return bad("guest time zone not reported; no finding if the guest uses UTC or sets RealTimeIsUniversal=1")
@@ -192,12 +203,18 @@ VM_RULES = [
          "as local time unless the registry value HKLM\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation"
          "\\RealTimeIsUniversal is set to 1, so every boot starts off by the guest's UTC offset (one hour behind "
          "in CET, two in CEST) until Windows Time corrects it; a member server syncing from a domain controller "
-         "runs with a wrong clock until it reaches it (Kerberos tolerates 5 minutes). Checked against the guest's "
-         "own time zone, reported only by a connected live guest agent (never from a support bundle): a zero "
-         "offset passes, and an unreported guest time zone is a finding since RealTimeIsUniversal cannot be "
-         "checked from here.",
-         "Set spec.template.spec.domain.clock.timezone to the guest's IANA zone (for example Europe/Berlin) with "
-         "a restart from Harvester, or set RealTimeIsUniversal=1 in the guest; do not change the clock of a VM "
+         "runs with a wrong clock until it reaches it (Kerberos tolerates 5 minutes). spec.domain.clock.timezone "
+         "only works around it on a virt-launcher image that ships time zone data: images listed in "
+         "launcher_images_without_tzdata (default: the Harvester 1.9.x sles/16.0 image) silently fall back to "
+         "UTC with the same lag, so a timezone set on one of them is a finding, not a pass; an unknown image is "
+         "not assumed to be one of them. Absent a VM timezone, checked against the guest's own time zone, "
+         "reported only by a connected live guest agent (never from a support bundle): a zero offset passes, "
+         "and an unreported guest time zone is a finding since RealTimeIsUniversal cannot be checked from here.",
+         "Set RealTimeIsUniversal=1 in the guest (HKLM\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation, "
+         "for example by Group Policy) and leave the VM clock in UTC: a guest reboot applies it, no VM spec "
+         "change or restart from Harvester needed. spec.template.spec.domain.clock.timezone (for example "
+         "Europe/Berlin) is an alternative only on a virt-launcher image known to carry time zone data "
+         "(Harvester 1.8 and earlier); it needs a restart from Harvester, and do not change the clock of a VM "
          "whose guest already compensates.",
          True, [KV_CLOCK, MS_TIME], check=_win_clock_utc),
     Rule("NET-SINGLE-QUEUE", "Single network queue on a multi-vCPU VM", "info", "VMs with 4 vCPU or more",

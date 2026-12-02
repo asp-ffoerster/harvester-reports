@@ -129,10 +129,26 @@ def test_disk_cache_policy_reads_disks_from_older_reports():
     assert check("DISK-CACHE-POLICY", win(disks=[{"name": "root", "kind": "disk", "bus": "virtio"}])) == "pass"
 
 
-def test_win_clock_utc_timezone_set_always_passes():
-    assert check("WIN-CLOCK-UTC", win(clock_timezone="Europe/Berlin")) == "pass"
-    # a non-zero guest offset would otherwise be a finding: an explicit VM timezone always passes
-    assert check("WIN-CLOCK-UTC", win(clock_timezone="Europe/Berlin", guest_timezone_offset_seconds=3600)) == "pass"
+def test_win_clock_utc_timezone_set_passes_with_an_unknown_launcher_image():
+    # launcher_image="" (VM not running, or the field was not reported): not assumed to lack tzdata
+    assert check("WIN-CLOCK-UTC", win(clock_timezone="Europe/Berlin", launcher_image="")) == "pass"
+    # a non-zero guest offset would otherwise be a finding: an explicit VM timezone still passes
+    assert check("WIN-CLOCK-UTC", win(clock_timezone="Europe/Berlin", guest_timezone_offset_seconds=3600,
+                                      launcher_image="")) == "pass"
+
+
+def test_win_clock_utc_timezone_set_passes_with_a_launcher_image_known_to_have_tzdata():
+    assert check("WIN-CLOCK-UTC", win(
+        clock_timezone="Europe/Berlin",
+        launcher_image="registry.suse.com/suse/sles/15.7/virt-launcher:1.7.4-150700.3.24.2")) == "pass"
+
+
+def test_win_clock_utc_timezone_ignored_by_a_launcher_image_without_tzdata_is_a_finding():
+    vm = win(clock_timezone="Europe/Berlin",
+             launcher_image="registry.suse.com/suse/sles/16.0/virt-launcher:1.8.4-11.23")
+    res = RULES_BY_ID["WIN-CLOCK-UTC"].check(vm, DEFAULTS)
+    assert res.status == "finding"
+    assert "ignored" in res.detail
 
 
 def test_win_clock_utc_guest_offset_zero_passes():

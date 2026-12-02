@@ -48,9 +48,12 @@ def findings(cluster, rule_id):
     ("RUNSTRATEGY-HA-GAP", {"demo/win-legacy": "info"}),
     ("CLUSTER-RESILIENCE-SETTINGS", {"settings/auto-rotate-rke2-certs": "info", "settings/ntp-servers": "warning"}),
     ("NODE-HYGIENE", {"node-d": "info", "nodes/kernel": "info", "nodes/os-image": "info"}),
-    # 0.5.0: win-dc01 sets clock.timezone, the other Windows VMs do not and the bundle has no live
-    # guest agent data, so their guest time zone is unknown (a finding, not not-evaluable).
-    ("WIN-CLOCK-UTC", {"demo/win-legacy": "warning", "demo/win-modern": "warning", "demo/win-sql": "warning"}),
+    # 0.5.0: win-dc01 sets clock.timezone, but its virt-launcher image (sles/16.0) has no time zone
+    # data (launcher_images_without_tzdata), so the timezone is ignored. The other Windows VMs set
+    # no timezone and the bundle has no live guest agent data, so their guest time zone is unknown
+    # (a finding, not not-evaluable).
+    ("WIN-CLOCK-UTC", {"demo/win-dc01": "warning", "demo/win-legacy": "warning", "demo/win-modern": "warning",
+                       "demo/win-sql": "warning"}),
 ])
 
 def test_fixture_findings(cluster, rule_id, expected):

@@ -13,9 +13,15 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 - `WIN-CLOCK-UTC`: warning when a Windows VM has no `spec.domain.clock.timezone` and its guest
   reports a non-zero UTC offset (or none at all, from a bundle or without a connected guest
   agent), since KubeVirt otherwise presents the RTC in UTC and Windows reads it as local time
-  until Windows Time corrects it at each boot. New VM fields `clock_timezone` and the live-only
-  `guest_timezone_offset_seconds` / `guest_timezone_zone` (from the `guestosinfo` subresource's
-  `timezone` field).
+  until Windows Time corrects it at each boot; also a warning when `clock.timezone` is set but the
+  VM's virt-launcher image is known to ship no time zone data, so the setting is silently ignored
+  (new threshold `launcher_images_without_tzdata`, default the Harvester 1.9.x sles/16.0 image,
+  matched by registry/repository prefix against the VMI status `launcherContainerImageVersion`,
+  already read from the VMI object; an unknown image is not assumed to lack it). The documented
+  fix is `RealTimeIsUniversal=1` in the guest (a guest reboot only); `clock.timezone` is now the
+  alternative, for a launcher image known to carry time zone data. New VM fields `clock_timezone`,
+  `launcher_image`, and the live-only `guest_timezone_offset_seconds` / `guest_timezone_zone`
+  (from the `guestosinfo` subresource's `timezone` field).
 
 ## [0.4.0] - 2026-12-02
 
