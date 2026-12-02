@@ -4,8 +4,10 @@ import json
 import os
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, List, Optional
 
+from harvester_reports.drivers import parse_guest_devices
 from harvester_reports.errors import ConfigError, SourceError, make_error
 from harvester_reports.snapshot import Snapshot, slim_launcher_pod
 
@@ -36,6 +38,12 @@ NO_RESOURCE = "the server doesn't have a resource type"
 GUEST_PATH = "/apis/subresources.kubevirt.io/v1/namespaces/%s/virtualmachineinstances/%s/%s"
 KUBECTL_NOT_FOUND = "kubectl not found in PATH: install kubectl or use --bundle"
 REDACTED = "[line redacted]"
+# Guest driver collection (opt-in): the only command ever executed, in the compute container of a
+# virt-launcher pod, is a read-only libvirt query to the guest agent; nothing runs in the guest.
+GUEST_GET_DEVICES = '{"execute":"guest-get-devices"}'
+EXEC_WORKERS = 8
+_EXEC_PREFIX_LEN = 8  # exec -n <ns> <pod> -c compute -- virsh
+REASON_FORBIDDEN = "exec forbidden (pods/exec not granted)"
 _SENSITIVE = ("token", "authorization", "password", "bearer", "secret")
 
 
@@ -53,10 +61,22 @@ def redact(text: str) -> str:
                      for line in text.splitlines())
 
 
+def check_exec_args(args: List[str]) -> None:
+    """Allow exactly two commands in the compute container: `virsh list --name` and
+    `virsh qemu-agent-command <domain> {"execute":"guest-get-devices"}`."""
+    ok = (len(args) >= _EXEC_PREFIX_LEN and args[0] == "exec" and args[1] == "-n" and args[4:8] == ["-c", "compute", "--", "virsh"]
+          and (args[8:] == ["list", "--name"]
+               or (len(args) == 11 and args[8] == "qemu-agent-command" and args[10] == GUEST_GET_DEVICES)))
+    if not ok:
+        raise KubectlError("refusing exec other than the guest-get-devices agent query")
+
+
 def make_runner(kubeconfig: str, context: Optional[str], cache_dir: str,
-                timeout: float = 60) -> Callable[[List[str]], str]:
+                timeout: float = 60, verbs=("get",)) -> Callable[[List[str]], str]:
     """kubectl with an explicit kubeconfig, a private cache and a minimal environment
-    (no KUBECONFIG, no ~/.kube: HOME points at the private cache directory)."""
+    (no KUBECONFIG, no ~/.kube: HOME points at the private cache directory). verbs is ("get",)
+    for reading; the driver collection uses a separate runner with ("exec",), restricted by
+    check_exec_args."""
     base = ["kubectl", "--kubeconfig", kubeconfig]
     if context:
         base += ["--context", context]
@@ -64,8 +84,10 @@ def make_runner(kubeconfig: str, context: Optional[str], cache_dir: str,
     env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": cache_dir}
 
     def run(args: List[str]) -> str:
-        if args[0] != "get":
-            raise KubectlError("refusing non read-only verb: %s" % args[0])
+        if args[0] not in verbs:
+            raise KubectlError("refusing verb: %s" % args[0])
+        if args[0] == "exec":
+            check_exec_args(args)
         try:
             proc = subprocess.run(base + args, capture_output=True, text=True, timeout=timeout, env=env)
         except FileNotFoundError:
@@ -131,11 +153,130 @@ def _read(runner: Callable[[List[str]], str], guest: bool) -> Snapshot:
     return snap
 
 
+def _short(message: str) -> str:
+    lines = [line.strip() for line in str(message).splitlines() if line.strip()]
+    return (lines[-1] if lines else "no message")[:200]
+
+
+def _launcher_pod(vmi: dict, pods: List[dict]) -> Optional[str]:
+    """The running virt-launcher pod of a VMI (by VMI uid, else VM name label); during a migration
+    the pod on the VMI's current node."""
+    meta = vmi.get("metadata") or {}
+    uid, ns, name = meta.get("uid"), meta.get("namespace", ""), meta.get("name", "")
+
+    def labels(p):
+        return (p.get("metadata") or {}).get("labels") or {}
+
+    same_ns = [p for p in pods if (p.get("metadata") or {}).get("namespace") == ns]
+    candidates = [p for p in same_ns if uid and labels(p).get("kubevirt.io/created-by") == uid] \
+        or [p for p in same_ns if labels(p).get("vm.kubevirt.io/name") == name]
+    node = (vmi.get("status") or {}).get("nodeName")
+    pod = next((p for p in candidates if (p.get("spec") or {}).get("nodeName") == node), None)
+    pod = pod or (candidates[0] if len(candidates) == 1 else None)
+    return pod["metadata"]["name"] if pod else None
+
+
+def _query_devices(exec_runner, ns: str, pod: str, vm: str):
+    """("ok", drivers) or ("forbidden" | "failed" | "timeout" | "invalid", message)."""
+    base = ["exec", "-n", ns, pod, "-c", "compute", "--", "virsh"]
+
+    def agent(domain):
+        return exec_runner(base + ["qemu-agent-command", domain, GUEST_GET_DEVICES])
+
+    try:
+        try:
+            out = agent("%s_%s" % (ns, vm))
+        except KubectlError as exc:
+            low = str(exc).lower()
+            if "forbidden" in low or exc.code == "read_timeout" or not ("failed to get domain" in low or "domain not found" in low):
+                raise
+            # not the KubeVirt <namespace>_<vm> name: the launcher runs a single domain
+            domains = [d.strip() for d in exec_runner(base + ["list", "--name"]).splitlines() if d.strip()]
+            if len(domains) != 1:
+                raise KubectlError("%s; %d libvirt domains in the pod" % (_short(str(exc)), len(domains)))
+            out = agent(domains[0])
+    except KubectlError as exc:
+        if "forbidden" in str(exc).lower():
+            return ("forbidden", _short(str(exc)))
+        return ("timeout" if exc.code == "read_timeout" else "failed", _short(str(exc)))
+    try:
+        return ("ok", parse_guest_devices(out))
+    except ValueError:
+        return ("invalid", "invalid guest agent reply")
+
+
+_OUTCOMES = {"failed": ("guest_drivers_failed", "guest agent command failed"),
+             "timeout": ("read_timeout", "guest agent command timed out"),
+             "invalid": ("guest_drivers_failed", "invalid guest agent reply")}
+
+
+def collect_guest_drivers(snap: Snapshot, exec_runner: Callable[[List[str]], str], workers: int = EXEC_WORKERS) -> None:
+    """Ask the guest agent of each running Windows VM for its PCI device drivers (guest-get-devices),
+    through `kubectl exec` in the compute container of its virt-launcher pod. Never fatal: a failure
+    is a partial error and a reason for that VM; a Forbidden on the first call stops the others."""
+    snap.drivers_collection = True
+    pods = snap.objects.get("LauncherPod", [])
+    targets = []
+    for vmi in snap.objects.get("VirtualMachineInstance", []):
+        meta = vmi.get("metadata") or {}
+        key = (meta.get("namespace", ""), meta.get("name", ""))
+        status = vmi.get("status") or {}
+        os_id = (((snap.guest.get(key) or {}).get("osinfo") or {}).get("os") or {}).get("id") \
+            or (status.get("guestOSInfo") or {}).get("id")
+        pod = _launcher_pod(vmi, pods) if status.get("phase") == "Running" else None
+        if status.get("phase") != "Running":
+            snap.drivers_reason[key] = "VM not running"
+        elif not _agent_connected(vmi):
+            snap.drivers_reason[key] = "guest agent not connected"
+        elif os_id and os_id != "mswindows":
+            snap.drivers_reason[key] = "not a Windows guest (guest-get-devices is Windows only)"
+        elif pod is None:
+            snap.drivers_reason[key] = ("virt-launcher pod not found" if "LauncherPod" in snap.collected
+                                        else "virt-launcher pods not read")
+        else:
+            targets.append((key, pod))
+    if not targets:
+        return
+
+    def run(target):
+        (ns, vm), pod = target
+        return _query_devices(exec_runner, ns, pod, vm)
+
+    first = run(targets[0])
+    if first[0] == "forbidden":
+        (ns, vm), _ = targets[0]
+        snap.errors.append(make_error("exec_forbidden", "guest drivers: %s (no further attempt)" % first[1],
+                                      kind="VirtualMachineInstance", target="%s/%s" % (ns, vm)))
+        for key, _ in targets:
+            snap.drivers_reason[key] = REASON_FORBIDDEN
+        return
+    outcomes = [first]
+    if len(targets) > 1:
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            outcomes += list(pool.map(run, targets[1:]))
+    for (key, _), outcome in zip(targets, outcomes):
+        if outcome[0] == "ok":
+            snap.drivers[key] = outcome[1]
+            continue
+        code, reason = _OUTCOMES.get(outcome[0], ("exec_forbidden", REASON_FORBIDDEN))
+        snap.errors.append(make_error(code, "guest drivers %s/%s: %s" % (key[0], key[1], outcome[1]),
+                                      kind="VirtualMachineInstance", target="%s/%s" % key))
+        snap.drivers_reason[key] = reason
+
+
 def load_live(kubeconfig: Optional[str] = None, context: Optional[str] = None, guest: bool = True,
-              runner: Optional[Callable[[List[str]], str]] = None, timeout: float = 60) -> Snapshot:
+              runner: Optional[Callable[[List[str]], str]] = None, timeout: float = 60,
+              collect_drivers: bool = False, exec_runner: Optional[Callable[[List[str]], str]] = None,
+              workers: int = EXEC_WORKERS) -> Snapshot:
     if runner is not None:
-        return _read(runner, guest)
+        snap = _read(runner, guest)
+        if collect_drivers:
+            collect_guest_drivers(snap, exec_runner or runner, workers)
+        return snap
     if not kubeconfig:
         raise ConfigError("a kubeconfig path is required for a live audit")
     with tempfile.TemporaryDirectory(prefix="harvester-reports-") as cache_dir:
-        return _read(make_runner(kubeconfig, context, cache_dir, timeout), guest)
+        snap = _read(make_runner(kubeconfig, context, cache_dir, timeout), guest)
+        if collect_drivers:
+            collect_guest_drivers(snap, make_runner(kubeconfig, context, cache_dir, timeout, verbs=("exec",)), workers)
+        return snap

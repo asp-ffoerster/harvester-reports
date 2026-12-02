@@ -359,6 +359,8 @@ Partial errors (the audit goes on, the affected rules become "not evaluable") ar
 | `vm_parse_failed` | one VM object could not be normalised |
 | `metrics_failed` | a Prometheus query failed |
 | `metrics_timeout` | a Prometheus query timed out |
+| `guest_drivers_failed` | the guest agent of one VM did not return its device drivers (`collect_guest_drivers`) |
+| `exec_forbidden` | `pods/exec` is not granted: guest driver collection stopped after the first attempt |
 
 Stability: the names and signatures above, the `to_dict` layout and the error codes follow
 semantic versioning from 0.2.0. Everything else in the package is internal.

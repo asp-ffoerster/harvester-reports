@@ -23,5 +23,6 @@ def test_make_error_shape():
 
 def test_stable_codes():
     assert set(ERROR_CODES) == {"kubectl_missing", "read_failed", "read_timeout", "guest_info_failed",
+                                "guest_drivers_failed", "exec_forbidden",
                                 "bundle_no_yamls", "bundle_file_unreadable", "vm_parse_failed",
                                 "metrics_failed", "metrics_timeout"}

@@ -15,6 +15,8 @@ ERROR_CODES = (
     "vm_parse_failed",         # one VM object could not be normalised
     "metrics_failed",          # a Prometheus query failed
     "metrics_timeout",         # a Prometheus query timed out
+    "guest_drivers_failed",    # the guest agent of one VM did not return its device drivers
+    "exec_forbidden",          # pods/exec is not granted: guest driver collection stopped
 )
 
 
