@@ -2,6 +2,7 @@
 import datetime
 import json
 import os
+import re
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -42,7 +43,17 @@ REDACTED = "[line redacted]"
 # virt-launcher pod, is a read-only libvirt query to the guest agent; nothing runs in the guest.
 GUEST_GET_DEVICES = '{"execute":"guest-get-devices"}'
 EXEC_WORKERS = 8
+# Libvirt's own timeout on the guest-get-devices call: a guest agent that never answers must not
+# be able to hold the virsh process (and libvirt's agent lock on the domain) open forever.
+AGENT_TIMEOUT_SECONDS = 10
+# The exec subprocess timeout (kubectl exec itself, covering connection setup and streaming on top
+# of the agent call above) defaults shorter than the read (`get`) timeout: a hung guest agent must
+# not be able to block an exec call as long as a normal list/get call is allowed to take.
+GUEST_EXEC_TIMEOUT_SECONDS = 30
 _EXEC_PREFIX_LEN = 8  # exec -n <ns> <pod> -c compute -- virsh
+_AGENT_ARGS_LEN = 13  # ... virsh qemu-agent-command --timeout <n> <domain> <json>
+# A libvirt domain name used as a command argument: refuse anything that does not look like one.
+_DOMAIN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 REASON_FORBIDDEN = "exec forbidden (pods/exec not granted)"
 _SENSITIVE = ("token", "authorization", "password", "bearer", "secret")
 
@@ -63,10 +74,13 @@ def redact(text: str) -> str:
 
 def check_exec_args(args: List[str]) -> None:
     """Allow exactly two commands in the compute container: `virsh list --name` and
-    `virsh qemu-agent-command <domain> {"execute":"guest-get-devices"}`."""
+    `virsh qemu-agent-command --timeout <AGENT_TIMEOUT_SECONDS> <domain>
+    {"execute":"guest-get-devices"}`."""
     ok = (len(args) >= _EXEC_PREFIX_LEN and args[0] == "exec" and args[1] == "-n" and args[4:8] == ["-c", "compute", "--", "virsh"]
           and (args[8:] == ["list", "--name"]
-               or (len(args) == 11 and args[8] == "qemu-agent-command" and args[10] == GUEST_GET_DEVICES)))
+               or (len(args) == _AGENT_ARGS_LEN
+                   and args[8:11] == ["qemu-agent-command", "--timeout", str(AGENT_TIMEOUT_SECONDS)]
+                   and args[12] == GUEST_GET_DEVICES)))
     if not ok:
         raise KubectlError("refusing exec other than the guest-get-devices agent query")
 
@@ -181,7 +195,8 @@ def _query_devices(exec_runner, ns: str, pod: str, vm: str):
     base = ["exec", "-n", ns, pod, "-c", "compute", "--", "virsh"]
 
     def agent(domain):
-        return exec_runner(base + ["qemu-agent-command", domain, GUEST_GET_DEVICES])
+        return exec_runner(base + ["qemu-agent-command", "--timeout", str(AGENT_TIMEOUT_SECONDS), domain,
+                                   GUEST_GET_DEVICES])
 
     try:
         try:
@@ -194,7 +209,10 @@ def _query_devices(exec_runner, ns: str, pod: str, vm: str):
             domains = [d.strip() for d in exec_runner(base + ["list", "--name"]).splitlines() if d.strip()]
             if len(domains) != 1:
                 raise KubectlError("%s; %d libvirt domains in the pod" % (_short(str(exc)), len(domains)))
-            out = agent(domains[0])
+            domain = domains[0]
+            if not _DOMAIN_NAME_RE.match(domain):
+                raise KubectlError("%s; unexpected libvirt domain name %r" % (_short(str(exc)), domain))
+            out = agent(domain)
     except KubectlError as exc:
         if "forbidden" in str(exc).lower():
             return ("forbidden", _short(str(exc)))
@@ -213,7 +231,8 @@ _OUTCOMES = {"failed": ("guest_drivers_failed", "guest agent command failed"),
 def collect_guest_drivers(snap: Snapshot, exec_runner: Callable[[List[str]], str], workers: int = EXEC_WORKERS) -> None:
     """Ask the guest agent of each running Windows VM for its PCI device drivers (guest-get-devices),
     through `kubectl exec` in the compute container of its virt-launcher pod. Never fatal: a failure
-    is a partial error and a reason for that VM; a Forbidden on the first call stops the others."""
+    is a partial error and a reason for that VM; a Forbidden on the first call of a namespace stops
+    only that namespace (another namespace, for instance with its own RoleBinding, is still tried)."""
     snap.drivers_collection = True
     pods = snap.objects.get("LauncherPod", [])
     targets = []
@@ -242,19 +261,32 @@ def collect_guest_drivers(snap: Snapshot, exec_runner: Callable[[List[str]], str
         (ns, vm), pod = target
         return _query_devices(exec_runner, ns, pod, vm)
 
-    first = run(targets[0])
-    if first[0] == "forbidden":
-        (ns, vm), _ = targets[0]
-        snap.errors.append(make_error("exec_forbidden", "guest drivers: %s (no further attempt)" % first[1],
-                                      kind="VirtualMachineInstance", target="%s/%s" % (ns, vm)))
-        for key, _ in targets:
-            snap.drivers_reason[key] = REASON_FORBIDDEN
-        return
-    outcomes = [first]
-    if len(targets) > 1:
+    by_ns = {}
+    for target in targets:
+        by_ns.setdefault(target[0][0], []).append(target)
+
+    outcomes = {}
+    remaining = []
+    for ns, ns_targets in by_ns.items():
+        first_target = ns_targets[0]
+        first = run(first_target)
+        if first[0] == "forbidden":
+            (_, vm), _ = first_target
+            snap.errors.append(make_error(
+                "exec_forbidden", "guest drivers: %s (no further attempt in namespace %s)" % (first[1], ns),
+                kind="VirtualMachineInstance", target="%s/%s" % (ns, vm)))
+            for key, _ in ns_targets:
+                snap.drivers_reason[key] = REASON_FORBIDDEN
+            continue
+        outcomes[first_target[0]] = first
+        remaining.extend(ns_targets[1:])
+
+    if remaining:
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            outcomes += list(pool.map(run, targets[1:]))
-    for (key, _), outcome in zip(targets, outcomes):
+            for (key, _), outcome in zip(remaining, pool.map(run, remaining)):
+                outcomes[key] = outcome
+
+    for key, outcome in outcomes.items():
         if outcome[0] == "ok":
             snap.drivers[key] = outcome[1]
             continue
@@ -278,5 +310,7 @@ def load_live(kubeconfig: Optional[str] = None, context: Optional[str] = None, g
     with tempfile.TemporaryDirectory(prefix="harvester-reports-") as cache_dir:
         snap = _read(make_runner(kubeconfig, context, cache_dir, timeout), guest)
         if collect_drivers:
-            collect_guest_drivers(snap, make_runner(kubeconfig, context, cache_dir, timeout, verbs=("exec",)), workers)
+            exec_timeout = min(timeout, GUEST_EXEC_TIMEOUT_SECONDS)
+            collect_guest_drivers(snap, make_runner(kubeconfig, context, cache_dir, exec_timeout, verbs=("exec",)),
+                                  workers)
         return snap

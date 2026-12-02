@@ -9,7 +9,8 @@ import pytest
 
 from harvester_reports import audit
 from harvester_reports.cli import main
-from harvester_reports.sources.live import GUEST_GET_DEVICES, KubectlError, load_live, make_runner
+from harvester_reports.sources.live import (AGENT_TIMEOUT_SECONDS, GUEST_EXEC_TIMEOUT_SECONDS, GUEST_GET_DEVICES,
+                                            REASON_FORBIDDEN, KubectlError, load_live, make_runner)
 
 SAMPLE = os.path.join(os.path.dirname(__file__), "fixtures", "guest-get-devices-ws2025.json")
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "bundle")
@@ -37,7 +38,8 @@ def _pod(vm, ns="ns", uid=None, node="n1", suffix="abcde"):
 
 
 def _agent_cmd(ns, pod, domain):
-    return ["exec", "-n", ns, pod, "-c", "compute", "--", "virsh", "qemu-agent-command", domain, GUEST_GET_DEVICES]
+    return ["exec", "-n", ns, pod, "-c", "compute", "--", "virsh", "qemu-agent-command", "--timeout",
+            str(AGENT_TIMEOUT_SECONDS), domain, GUEST_GET_DEVICES]
 
 
 class FakeKubectl:
@@ -121,8 +123,10 @@ def test_domain_name_falls_back_to_the_single_libvirt_domain():
         return _reply()
     fake = FakeKubectl([_vmi("win")], [_pod("win")], on_exec)
     snap = _load(fake)
-    assert [c[8:] for c in fake.execs()] == [["qemu-agent-command", "ns_win", GUEST_GET_DEVICES], ["list", "--name"],
-                                             ["qemu-agent-command", "renamed_domain", GUEST_GET_DEVICES]]
+    assert [c[8:] for c in fake.execs()] == [
+        ["qemu-agent-command", "--timeout", str(AGENT_TIMEOUT_SECONDS), "ns_win", GUEST_GET_DEVICES],
+        ["list", "--name"],
+        ["qemu-agent-command", "--timeout", str(AGENT_TIMEOUT_SECONDS), "renamed_domain", GUEST_GET_DEVICES]]
     assert ("ns", "win") in snap.drivers
 
 
@@ -134,6 +138,23 @@ def test_domain_fallback_needs_exactly_one_domain():
     snap = _load(FakeKubectl([_vmi("win")], [_pod("win")], on_exec))
     assert [e["code"] for e in snap.errors] == ["guest_drivers_failed"]
     assert snap.drivers_reason[("ns", "win")] == "guest agent command failed"
+
+
+def test_domain_fallback_rejects_an_unexpected_domain_name():
+    """A domain name coming back from `virsh list --name` is used as a command argument: refuse
+    anything that is not a plain libvirt domain name instead of passing it through unchecked."""
+    def on_exec(args):
+        if args[-2:] == ["list", "--name"]:
+            return "ok; rm -rf /\n"
+        return KubectlError("error: failed to get domain 'ns_win'")
+    fake = FakeKubectl([_vmi("win")], [_pod("win")], on_exec)
+    snap = _load(fake)
+    assert [e["code"] for e in snap.errors] == ["guest_drivers_failed"]
+    assert snap.drivers_reason[("ns", "win")] == "guest agent command failed"
+    # the illegal name is never used as an agent-command argument: only the probe and the listing ran
+    assert [c[8:] for c in fake.execs()] == [
+        ["qemu-agent-command", "--timeout", str(AGENT_TIMEOUT_SECONDS), "ns_win", GUEST_GET_DEVICES],
+        ["list", "--name"]]
 
 
 def test_per_vm_failures_are_partial_errors_and_the_others_are_collected():
@@ -160,6 +181,23 @@ def test_per_vm_failures_are_partial_errors_and_the_others_are_collected():
                                    ("ns", "slow"): "guest agent command timed out",
                                    ("ns", "garbage"): "invalid guest agent reply"}
     assert list(snap.drivers) == [("ns", "good")]
+
+
+def test_forbidden_in_one_namespace_does_not_stop_another_namespace():
+    """A Forbidden stops further attempts only in the namespace it came from: a cluster with a
+    RoleBinding in one namespace but not another still gets driver data from the granted one."""
+    vmis = [_vmi("a", ns="ns1"), _vmi("b", ns="ns1"), _vmi("c", ns="ns2")]
+    pods = [_pod("a", ns="ns1"), _pod("b", ns="ns1"), _pod("c", ns="ns2")]
+
+    def on_exec(args):
+        return KubectlError(FORBIDDEN) if args[2] == "ns1" else _reply()
+    fake = FakeKubectl(vmis, pods, on_exec)
+    snap = _load(fake)
+    assert [c[2] for c in fake.execs()] == ["ns1", "ns2"]  # one probe per namespace, ns1 stops there
+    assert snap.drivers_reason[("ns1", "a")] == REASON_FORBIDDEN
+    assert snap.drivers_reason[("ns1", "b")] == REASON_FORBIDDEN
+    assert ("ns2", "c") in snap.drivers
+    assert [e["code"] for e in snap.errors] == ["exec_forbidden"]
 
 
 def test_the_pod_on_the_vmi_node_is_used_during_a_migration():
@@ -208,6 +246,9 @@ def test_get_runner_refuses_exec(tmp_path):
     ["exec", "-n", "ns", "pod", "-c", "hook-sidecar-0", "--", "virsh", "list", "--name"],
     ["exec", "-n", "ns", "pod", "-c", "compute", "--", "virsh", "list", "--all"],
     ["exec", "-it", "ns", "pod", "-c", "compute", "--", "virsh", "list", "--name"],
+    ["exec", "-n", "ns", "pod", "-c", "compute", "--", "virsh", "qemu-agent-command", "d", GUEST_GET_DEVICES],
+    ["exec", "-n", "ns", "pod", "-c", "compute", "--", "virsh", "qemu-agent-command", "--timeout", "999", "d",
+     GUEST_GET_DEVICES],
 ])
 def test_exec_runner_allows_only_the_two_read_only_virsh_commands(tmp_path, monkeypatch, args):
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("must not reach kubectl"))
@@ -242,6 +283,31 @@ def test_live_collection_command_line_and_environment(monkeypatch, tmp_path):
     assert cmd[-1] == GUEST_GET_DEVICES and "shell" not in kwargs
     assert set(kwargs["env"]) == {"PATH", "HOME"} and kwargs["timeout"] == 7
     assert len({c[c.index("--cache-dir") + 1] for c, _ in seen}) == 1
+
+
+def test_exec_subprocess_timeout_defaults_shorter_than_the_read_timeout(monkeypatch, tmp_path):
+    """A hung guest agent must not be able to hold the exec call open as long as a normal `get`
+    call: with the default (60 s) read timeout, the exec call uses its own, shorter constant."""
+    kubeconfig = tmp_path / "kc"
+    kubeconfig.write_text("apiVersion: v1\n")
+    fake = FakeKubectl([_vmi("win")], [_pod("win")], lambda args: _reply())
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append((cmd, kwargs))
+        i = cmd.index("--cache-dir") + 2
+        try:
+            out = fake(cmd[i:])
+        except KubectlError as exc:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=str(exc))
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    audit(kubeconfig=str(kubeconfig), guest=False, collect_guest_drivers=True)
+    get_timeouts = {kw["timeout"] for cmd, kw in seen if "exec" not in cmd}
+    exec_timeouts = {kw["timeout"] for cmd, kw in seen if "exec" in cmd}
+    assert get_timeouts == {60}
+    assert exec_timeouts == {GUEST_EXEC_TIMEOUT_SECONDS}
+    assert GUEST_EXEC_TIMEOUT_SECONDS < 60
 
 
 def test_cli_option_with_a_bundle_is_a_clear_error(tmp_path, capsys):
