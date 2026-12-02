@@ -41,6 +41,10 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   family once per VM instead of once per device. Both were checked against the real driver names
   of VMDP 2.5.5.3 (`SUSE Block Driver for Windows` and siblings).
 - `render_csv` returns a third file, `drivers.csv`.
+- `vmdp_latest` default now also covers the other drivers of VMDP 2.5.5.3, the latest official
+  release: `SUSE Bus/Balloon Driver` 2.6.0.14, `SUSE SCSI Driver` 1.0.1.18, `SUSE Serial Driver`
+  1.0.1.14 (Network 2.6.1.51 and Block 2.6.0.24 unchanged). A config file that sets
+  `vmdp_latest` replaces the whole mapping, so list every driver in it.
 
 ## [0.5.0] - 2026-12-02
 

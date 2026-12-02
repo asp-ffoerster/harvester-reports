@@ -19,8 +19,11 @@ DEFAULTS = {
     "windows_min_grace_seconds": 3600,
     "node_vcpu_ratio_warn": 2.0,
     "node_memory_ratio_warn": 0.9,
-    # latest known SUSE VMDP driver versions (name substring -> version)
-    "vmdp_latest": {"SUSE Network Driver": "2.6.1.51", "SUSE Block Driver": "2.6.0.24"},
+    # latest known SUSE VMDP driver versions (name substring -> version); each driver has its own
+    # version number. Bus/Balloon, SCSI and Serial: VMDP 2.5.5.3, read from its guest agent reply.
+    "vmdp_latest": {"SUSE Network Driver": "2.6.1.51", "SUSE Block Driver": "2.6.0.24",
+                    "SUSE Bus/Balloon Driver": "2.6.0.14", "SUSE SCSI Driver": "1.0.1.18",
+                    "SUSE Serial Driver": "1.0.1.14"},
     # virt-launcher images known to ship no /usr/share/zoneinfo, so spec.domain.clock.timezone
     # silently falls back to UTC (WIN-CLOCK-UTC); matched by registry/repository prefix against
     # the VMI status launcherContainerImageVersion. Measured on Harvester 1.9.1 (KubeVirt 1.8.4).

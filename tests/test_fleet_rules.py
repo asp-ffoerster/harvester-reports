@@ -312,3 +312,13 @@ def test_driver_mix_flags_a_non_suse_virtio_driver_by_vendor():
     mix, counts = run("DRIVER-MIX", vms)
     assert [(f.target, f.detail) for f in mix] == [("ns/a", "VirtIO Balloon Driver 100.1")]
     assert counts["finding"] == 1
+
+
+def test_vmdp_latest_covers_every_driver_of_vmdp_2_5_5_3():
+    assert DEFAULTS["vmdp_latest"] == {
+        "SUSE Network Driver": "2.6.1.51", "SUSE Block Driver": "2.6.0.24",
+        "SUSE Bus/Balloon Driver": "2.6.0.14", "SUSE SCSI Driver": "1.0.1.18", "SUSE Serial Driver": "1.0.1.14"}
+    older = [_agent("SUSE Bus/Balloon Driver for Windows", "2.6.0.10"), _agent("SUSE SCSI Driver for Windows", "1.0.1.9"),
+             _agent("SUSE Serial Driver for Windows", "1.0.1.14")]
+    old, _ = run("DRIVER-OUTDATED", [vm("a", drivers=older)])
+    assert [f.detail for f in old] == ["SUSE Bus/Balloon Driver 2.6.0.10 < 2.6.0.14; SUSE SCSI Driver 1.0.1.9 < 1.0.1.18"]

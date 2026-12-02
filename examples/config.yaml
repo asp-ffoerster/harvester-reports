@@ -5,6 +5,9 @@ dc_min_memory_gib: 8
 vmdp_latest:
   SUSE Network Driver: 2.6.1.51
   SUSE Block Driver: 2.6.0.24
+  SUSE Bus/Balloon Driver: 2.6.0.14
+  SUSE SCSI Driver: 1.0.1.18
+  SUSE Serial Driver: 1.0.1.14
 launcher_images_without_tzdata:
   - registry.suse.com/suse/sles/16.0/virt-launcher:
 large_vm_migration_memory_gib: 32
