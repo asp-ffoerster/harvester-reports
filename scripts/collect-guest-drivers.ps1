@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Read-only: it queries Win32_PnPSignedDriver and prints one row per signed driver of a virtio
-    PCI device (vendor 1AF4 or 1B36) or of a driver provided by SUSE or Red Hat:
+    PCI device (vendor 1AF4) or of a driver provided by SUSE or Red Hat:
 
         namespace,vm,driver_name,driver_version,driver_date,vendor_id,device_id
 
@@ -67,7 +67,7 @@ function ConvertTo-CsvField([string]$Value) {
 function Test-GuestDriver($Driver) {
     $hardwareIds = @($Driver.HardWareID) -join ' '
     $provider = [string]$Driver.DriverProviderName
-    return ($hardwareIds -match 'PCI\\VEN_(1AF4|1B36)') -or ($provider -match 'SUSE|Red Hat')
+    return ($hardwareIds -match 'PCI\\VEN_1AF4') -or ($provider -match 'SUSE|Red Hat')
 }
 
 function Get-PciIds([string[]]$HardwareIds) {

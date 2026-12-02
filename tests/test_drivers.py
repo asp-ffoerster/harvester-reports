@@ -67,7 +67,7 @@ def test_parse_guest_devices_keeps_pci_devices_with_a_driver_name_only():
     out = parse_guest_devices(json.dumps(reply))
     assert [d["name"] for d in out] == ["Intel(R) PRO/1000 MT Network Connection", "No date"]
     assert not is_virtio(out[0]) and out[0]["date"] == ""
-    assert is_virtio(out[1]) and not is_vmdp(out[1])  # 0x1b36 is a virtio (Red Hat QEMU) vendor too
+    assert not is_virtio(out[1]) and not is_vmdp(out[1])  # 0x1b36: QEMU platform device, Microsoft inbox driver
 
 
 @pytest.mark.parametrize("text", ["not json", "[]", '{"return": {}}', '{"error": {"class": "CommandNotFound"}}',

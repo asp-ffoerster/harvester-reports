@@ -47,7 +47,7 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 
 - `DRIVER-MIX` no longer compares drivers of emulated non-virtio devices reported by the guest
   agent (an e1000 NIC driver is out of the VMDP scope) and treats any virtio driver (PCI vendor
-  `0x1af4` / `0x1b36`) not named `SUSE ...` as non-SUSE; `DRIVER-OUTDATED` reports each driver
+  `0x1af4`) not named `SUSE ...` as non-SUSE (QEMU platform devices of vendor `0x1b36`, driven by Microsoft inbox drivers, are ignored); `DRIVER-OUTDATED` reports each driver
   family once per VM instead of once per device, and skips an entry with an empty driver-version
   (it no longer produces a false "X < latest"). A VM with driver data but no VMDP/virtio entry to
   judge is now `na` on both rules instead of a silent `pass`. Both were checked against the real

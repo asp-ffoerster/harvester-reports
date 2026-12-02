@@ -343,7 +343,7 @@ Where some rules get their data:
 - `DRIVER-MIX` and `DRIVER-OUTDATED` read the guest drivers (agent or CSV). SUSE VMDP drivers are
   recognised by name (`SUSE <kind> Driver for Windows`, for example `SUSE Block Driver for
   Windows`; Windows' `#2` instance suffix is ignored); another virtio driver (Red Hat name, or PCI
-  vendor `0x1af4` / `0x1b36`) is a non-SUSE driver; a driver of an emulated non-virtio device
+  vendor `0x1af4`) is a non-SUSE driver (QEMU platform devices of vendor `0x1b36`, such as PCI bridges and the USB controller, run Microsoft inbox drivers and are ignored); a driver of an emulated non-virtio device
   reported by the agent (for example an e1000 NIC) is not compared. `vmdp_latest` maps a driver
   name fragment to its latest known version, per driver (VMDP drivers have their own version
   numbers, not the VMDP release number).

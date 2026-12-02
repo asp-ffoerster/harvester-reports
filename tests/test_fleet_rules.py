@@ -353,3 +353,13 @@ def test_driver_outdated_passes_on_a_real_match_despite_an_unversioned_entry():
                             _agent("SUSE Network Driver for Windows", "2.6.1.51")])]
     old, counts = run("DRIVER-OUTDATED", vms)
     assert old == [] and counts == {"pass": 1, "finding": 0, "na": 0}
+
+
+def test_driver_mix_ignores_microsoft_drivers_of_qemu_platform_devices():
+    # Real CSV from a Windows guest: QEMU PCI bridges and xHCI (vendor 0x1b36) run Microsoft inbox
+    # drivers, which are not virtio drivers and must not be reported as non-SUSE virtio drivers.
+    vms = [vm("a", drivers=[_agent("PCI-to-PCI Bridge", "10.0.26100.7309", vendor=0x1b36, device=0x000c),
+                            _agent("USB xHCI Compliant Host Controller", "10.0.26100.32230", vendor=0x1b36, device=0x000d),
+                            _agent("SUSE Block Driver for Windows", "2.6.0.24")])]
+    mix, counts = run("DRIVER-MIX", vms)
+    assert mix == [] and counts == {"pass": 1, "finding": 0, "na": 0}

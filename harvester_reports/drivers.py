@@ -12,8 +12,9 @@ from typing import Dict, List, Optional, Tuple
 
 REQUIRED_COLUMNS = ("namespace", "vm", "driver_name", "driver_version")
 SOURCES = ("agent", "csv")
-# PCI vendors of virtio devices: 0x1af4 (virtio), 0x1b36 (Red Hat QEMU devices)
-VIRTIO_VENDORS = (0x1af4, 0x1b36)
+# PCI vendor of virtio devices. 0x1b36 (QEMU platform devices: PCI bridges, xHCI) is left out on
+# purpose: Windows drives those with Microsoft inbox drivers, not with VMDP or virtio-win.
+VIRTIO_VENDORS = (0x1af4,)
 # SUSE VMDP drivers are named "SUSE <kind> Driver for Windows" (e.g. "SUSE Block Driver for Windows")
 VMDP_PREFIX = "SUSE "
 _LEADING_DIGITS = re.compile(r"\d+")
