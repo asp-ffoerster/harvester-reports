@@ -58,6 +58,14 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   1.0.1.14 (Network 2.6.1.51 and Block 2.6.0.24 unchanged). A config file that sets
   `vmdp_latest` replaces the whole mapping, so list every driver in it.
 
+### Fixed
+
+- Live audits no longer crash on a Windows guest that reports its time zone: KubeVirt's
+  `guestosinfo` returns `timezone` as a `"<zone>, <offset>"` string, which 0.5.0 read as a
+  mapping (`AttributeError`). Users of 0.5.0 in live mode should upgrade.
+- `DRIVER-MIX` no longer reports the Microsoft inbox drivers of QEMU platform devices (vendor
+  `0x1b36`: PCI bridges, USB controller) as non-SUSE virtio drivers.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added
