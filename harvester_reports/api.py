@@ -197,11 +197,11 @@ def _resolve_config(config) -> dict:
     raise ConfigError("config must be None, a dict or a path, got %s" % type(config).__name__)
 
 
-def _load_drivers(path):
+def _load_drivers(path, cluster_name=None):
     import csv
     from harvester_reports.drivers import load_driver_csv
     try:
-        return load_driver_csv(path)
+        return load_driver_csv(path, cluster_name=cluster_name)
     except (OSError, UnicodeDecodeError, csv.Error) as exc:
         raise ConfigError("cannot read drivers CSV %s: %s" % (path, read_error_reason(exc)))
     except ValueError as exc:  # missing columns: the message names the columns, not the content
@@ -246,7 +246,9 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
     notify("model", "normalising %d VM objects" % len(snap.objects.get("VirtualMachine", [])))
     vms, facts = build_model(snap, cfg)
     if drivers_csv:
-        apply_drivers(vms, _load_drivers(drivers_csv))
+        # cluster_name (not the display name, which defaults to "cluster") so an unnamed audit
+        # never filters out every row of an explicitly-named drivers.csv by accident.
+        apply_drivers(vms, _load_drivers(drivers_csv, cluster_name))
     if prometheus_url:
         notify("metrics", "querying Prometheus")
         facts.errors.extend(collect_metrics(vms, prometheus_url, prometheus_token, window, timeout=timeout))

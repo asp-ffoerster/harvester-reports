@@ -84,6 +84,28 @@ def test_bad_drivers_csv_is_a_config_error(tmp_path):
         audit(bundle=FIXTURE, drivers_csv=str(tmp_path / "missing.csv"))
 
 
+def test_drivers_csv_cluster_column_is_filtered_by_the_audit_cluster_name(tmp_path):
+    # A drivers.csv from a merged, multi-cluster report fed back to a single named audit must not
+    # apply another cluster's row to a same-named VM.
+    f = tmp_path / "drivers.csv"
+    f.write_text("cluster,namespace,vm,driver_name,driver_version\n"
+                 "demo,demo,win-sql,SUSE Block Driver for Windows,2.6.0.20\n"
+                 "other,demo,win-sql,SUSE Block Driver for Windows,9.9.9.9\n")
+    result = audit(bundle=FIXTURE, cluster_name="demo", drivers_csv=str(f))
+    vm = next(v for v in result.clusters[0].vms if v.name == "win-sql")
+    assert [d["version"] for d in vm.drivers] == ["2.6.0.20"]
+
+
+def test_drivers_csv_cluster_column_is_not_filtered_without_an_explicit_cluster_name(tmp_path):
+    f = tmp_path / "drivers.csv"
+    f.write_text("cluster,namespace,vm,driver_name,driver_version\n"
+                 "demo,demo,win-sql,SUSE Block Driver for Windows,2.6.0.20\n"
+                 "other,demo,win-sql,SUSE Block Driver for Windows,9.9.9.9\n")
+    result = audit(bundle=FIXTURE, drivers_csv=str(f))  # no --cluster-name: default display name
+    vm = next(v for v in result.clusters[0].vms if v.name == "win-sql")
+    assert {d["version"] for d in vm.drivers} == {"2.6.0.20", "9.9.9.9"}
+
+
 def test_progress_callback_steps(monkeypatch):
     import harvester_reports.metrics as metrics
     monkeypatch.setattr(metrics, "http_fetch", lambda url, params, token=None, timeout=60: {"data": {"result": []}})

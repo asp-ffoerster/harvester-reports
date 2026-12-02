@@ -29,7 +29,8 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--prometheus-token-file", help="file containing a bearer token")
     a.add_argument("--window", default="24h", help="metrics window, e.g. 24h")
     a.add_argument("--config", help="YAML file overriding thresholds")
-    a.add_argument("--cluster-name", default="cluster", help="name shown in the report")
+    a.add_argument("--cluster-name", help="name shown in the report (default: cluster); also used, "
+                                          "when given, to filter a cluster column in --drivers-csv")
     a.add_argument("--out", required=True, help="output directory")
     m = sub.add_parser("merge", help="combine report.json files of several clusters into one report")
     m.add_argument("reports", nargs="+", help="report.json files written by audit (or merge)")

@@ -105,3 +105,45 @@ def test_load_driver_csv_optional_date_and_ids_and_duplicates(tmp_path):
 def test_driver_family_and_pci_id_format():
     assert driver_family("SUSE Block Driver for Windows #2") == "SUSE Block Driver for Windows"
     assert format_pci_id(0x1af4) == "0x1af4" and format_pci_id(None) == ""
+
+
+def test_load_driver_csv_strips_the_formula_escape_quote(tmp_path):
+    # render_csv's _csv_safe prefixes a cell a spreadsheet would read as a formula with "'": a
+    # drivers.csv fed back with --drivers-csv must recover the original name and version.
+    f = tmp_path / "d.csv"
+    f.write_text("namespace,vm,driver_name,driver_version\nns,a,'=HYPERLINK(1),'-1.0\n")
+    out = load_driver_csv(str(f))[("ns", "a")][0]
+    assert out["name"] == "=HYPERLINK(1)" and out["version"] == "-1.0"
+
+
+def test_load_driver_csv_leaves_an_unrelated_leading_quote_alone(tmp_path):
+    # A leading quote not followed by a formula character is not render_csv's escape: keep it.
+    f = tmp_path / "d.csv"
+    f.write_text("namespace,vm,driver_name,driver_version\nns,a,'Driver,1.0\n")
+    assert load_driver_csv(str(f))[("ns", "a")][0]["name"] == "'Driver"
+
+
+def test_load_driver_csv_cluster_column_is_ignored_without_a_cluster_name(tmp_path):
+    f = tmp_path / "d.csv"
+    f.write_text("cluster,namespace,vm,driver_name,driver_version\n"
+                 "prod,ns,a,SUSE Block Driver for Windows,2.6.0.20\n"
+                 "dr,ns,a,SUSE Block Driver for Windows,1.0.0.1\n")
+    out = load_driver_csv(str(f))[("ns", "a")]
+    assert [d["version"] for d in out] == ["2.6.0.20", "1.0.0.1"]
+
+
+def test_load_driver_csv_cluster_column_filters_by_cluster_name(tmp_path):
+    f = tmp_path / "d.csv"
+    f.write_text("cluster,namespace,vm,driver_name,driver_version\n"
+                 "prod,ns,a,SUSE Block Driver for Windows,2.6.0.20\n"
+                 "dr,ns,a,SUSE Block Driver for Windows,1.0.0.1\n")
+    out = load_driver_csv(str(f), cluster_name="prod")[("ns", "a")]
+    assert [d["version"] for d in out] == ["2.6.0.20"]
+    assert ("ns", "a") in load_driver_csv(str(f), cluster_name="dr")
+    assert load_driver_csv(str(f), cluster_name="other") == {}
+
+
+def test_load_driver_csv_cluster_name_is_ignored_without_a_cluster_column(tmp_path):
+    f = tmp_path / "d.csv"
+    f.write_text("namespace,vm,driver_name,driver_version\nns,a,Foo,1.0\n")
+    assert ("ns", "a") in load_driver_csv(str(f), cluster_name="prod")

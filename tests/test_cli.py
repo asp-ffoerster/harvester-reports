@@ -6,6 +6,28 @@ from harvester_reports.cli import main
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "bundle")
 
 
+def test_cluster_name_defaults_to_cluster_when_not_given(tmp_path):
+    rc = main(["audit", "--bundle", FIXTURE, "--out", str(tmp_path)])
+    assert rc == 0
+    with open(tmp_path / "report.json", encoding="utf-8") as fh:
+        doc = json.load(fh)
+    assert doc["clusters"][0]["name"] == "cluster"
+
+
+def test_drivers_csv_cluster_column_is_filtered_by_cluster_name(tmp_path):
+    f = tmp_path / "drivers.csv"
+    f.write_text("cluster,namespace,vm,driver_name,driver_version\n"
+                 "demo,demo,win-sql,SUSE Block Driver for Windows,2.6.0.20\n"
+                 "other,demo,win-sql,SUSE Block Driver for Windows,9.9.9.9\n")
+    rc = main(["audit", "--bundle", FIXTURE, "--cluster-name", "demo", "--drivers-csv", str(f),
+              "--out", str(tmp_path / "out")])
+    assert rc == 0
+    with open(tmp_path / "out" / "report.json", encoding="utf-8") as fh:
+        doc = json.load(fh)
+    vm = next(v for v in doc["clusters"][0]["vms"] if v["name"] == "win-sql")
+    assert [d["version"] for d in vm["drivers"]] == ["2.6.0.20"]
+
+
 def test_audit_bundle_end_to_end(tmp_path):
     rc = main(["audit", "--bundle", FIXTURE, "--cluster-name", "demo", "--out", str(tmp_path)])
     assert rc == 0

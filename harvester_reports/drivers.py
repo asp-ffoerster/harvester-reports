@@ -20,6 +20,10 @@ _LEADING_DIGITS = re.compile(r"\d+")
 _INSTANCE_SUFFIX = re.compile(r"\s*#\d+$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ENTRY_KEYS = ("name", "version", "date", "vendor_id", "device_id", "source")
+# render_csv (report/tabular.py) prefixes a cell a spreadsheet would read as a formula with this
+# quote; load_driver_csv undoes it so a drivers.csv fed back with --drivers-csv (round-tripped
+# through a spreadsheet or not) recovers the original value.
+_FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 
 def _pci_id(value) -> Optional[int]:
@@ -94,19 +98,36 @@ def parse_guest_devices(text: str) -> List[dict]:
     return dedupe_drivers(out)
 
 
-def load_driver_csv(path: str) -> Dict[Tuple[str, str], List[dict]]:
-    """Columns namespace,vm,driver_name,driver_version; optional driver_date, vendor_id, device_id."""
+def _unescape_csv_safe(value) -> str:
+    """Undo render_csv's leading quote on a cell that would otherwise look like a formula."""
+    text = str(value or "")
+    return text[1:] if len(text) >= 2 and text[0] == "'" and text[1] in _FORMULA_PREFIXES else text
+
+
+def load_driver_csv(path: str, cluster_name: Optional[str] = None) -> Dict[Tuple[str, str], List[dict]]:
+    """Columns namespace,vm,driver_name,driver_version; optional driver_date, vendor_id, device_id,
+    and (as written by render_csv's drivers.csv) a leading cluster column. When the file has a
+    cluster column and cluster_name is given, only its rows are kept, so feeding a multi-cluster
+    drivers.csv back to an audit of one named cluster does not apply a VM's drivers to a
+    same-named VM in another cluster; without cluster_name (the default), every row is used,
+    keyed by (namespace, vm) only, whatever its cluster column says (see the README note on
+    --drivers-csv)."""
     out: Dict[Tuple[str, str], List[dict]] = {}
     with open(path, newline="", encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
-        missing = [c for c in REQUIRED_COLUMNS if c not in (reader.fieldnames or [])]
+        fields = reader.fieldnames or []
+        missing = [c for c in REQUIRED_COLUMNS if c not in fields]
         if missing:
             raise ValueError("%s: missing column(s): %s" % (path, ", ".join(missing)))
+        has_cluster = "cluster" in fields
         for row in reader:
-            key = (row["namespace"].strip(), row["vm"].strip())
+            if has_cluster and cluster_name and _unescape_csv_safe(row.get("cluster")).strip() != cluster_name:
+                continue
+            key = (_unescape_csv_safe(row["namespace"]).strip(), _unescape_csv_safe(row["vm"]).strip())
             out.setdefault(key, []).append(normalise_driver({
-                "name": row["driver_name"].strip(), "version": row["driver_version"].strip(),
-                "date": row.get("driver_date"), "vendor_id": row.get("vendor_id"),
+                "name": _unescape_csv_safe(row["driver_name"]).strip(),
+                "version": _unescape_csv_safe(row["driver_version"]).strip(),
+                "date": _unescape_csv_safe(row.get("driver_date")), "vendor_id": row.get("vendor_id"),
                 "device_id": row.get("device_id"), "source": "csv"}))
     return {k: dedupe_drivers(v) for k, v in out.items()}
 
