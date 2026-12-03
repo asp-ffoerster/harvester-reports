@@ -6,7 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
-## [Unreleased]
+## [0.6.1] - unreleased
+
+### Fixed
+
+- On a Python older than 3.9 (for example the Python 3.6 of SLES 15), `harvester-reports.pyz` now
+  stops with a message saying which version is needed and how to run it with a newer interpreter,
+  instead of a `ModuleNotFoundError: No module named 'dataclasses'` traceback.
+- QUICKSTART: check exec with `auth can-i create pods --subresource=exec` (`pods/exec` names a pod
+  called `exec` and always answers no), check that the guest-drivers ClusterRole exists before
+  binding it, use the cluster API rather than the Rancher proxy for the ServiceAccount token, add
+  the rights check, the guest-side collector and a cleanup step.
 
 ### Added
 

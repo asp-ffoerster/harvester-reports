@@ -11,6 +11,9 @@ kubectl version --client # only needed for a live audit
 ```
 
 PyYAML is only needed for `--bundle` and `--config` (see [README.md](README.md#requirements)).
+On SLES 15 the system `python3` is 3.6, too old: install a newer one next to it
+(`zypper install python311`, Python 3 module) and run the tool with `python3.11` (with an old
+Python the tool stops with a message saying so).
 The machine must reach the cluster API (`https://<cluster VIP>:6443`); otherwise audit a support
 bundle (step 4d).
 
