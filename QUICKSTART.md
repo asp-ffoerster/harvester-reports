@@ -88,6 +88,7 @@ by creating the same RoleBinding in every namespace that has VMs (administrator 
 
 ```bash
 kubectl apply -f examples/rbac-guest-drivers.yaml
+kubectl get clusterrole harvester-reports-guest-drivers   # must exist before the loop
 for ns in $(kubectl get vm -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u); do
   kubectl -n "$ns" create rolebinding harvester-reports-guest-drivers \
     --clusterrole=harvester-reports-guest-drivers --serviceaccount=default:harvester-reports \
@@ -101,6 +102,10 @@ python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --collect-guest-dr
 
 Without the binding the audit still runs: one warning per namespace without exec, no driver data
 there.
+
+If `auth can-i` answers `no - RBAC: clusterrole ... "harvester-reports-guest-drivers" not found`,
+the RoleBindings exist but the role does not: run the `kubectl apply` above with the
+administrator kubeconfig; the existing RoleBindings then work without being recreated.
 
 ### 4c. Driver versions from inside the guests (VMs without guest agent, or no exec allowed)
 
