@@ -1,3 +1,13 @@
+# BEFORE APPLYING, ADAPT: the RoleBinding below grants exec only in the namespace `default`.
+# Create the same RoleBinding in every namespace that runs VMs to examine, for example:
+#   for ns in $(kubectl get vm -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u); do
+#     kubectl -n "$ns" create rolebinding harvester-reports-guest-drivers \
+#       --clusterrole=harvester-reports-guest-drivers --serviceaccount=default:harvester-reports \
+#       --dry-run=client -o yaml | kubectl apply -f -
+#   done
+# If the ServiceAccount lives in another namespace than `default` (see rbac-readonly.yaml), change
+# the subjects below and `--serviceaccount=<namespace>:harvester-reports` in the loop.
+#
 # Optional, for --collect-guest-drivers only: apply it IN ADDITION to rbac-readonly.yaml.
 # It grants exec into pods, which is needed to run one fixed, read-only libvirt query
 # (virsh qemu-agent-command --timeout 10 <domain> {"execute":"guest-get-devices"}) in the compute

@@ -19,6 +19,10 @@ No installation step is required.
 
 ## 3. Apply the read-only RBAC and get a kubeconfig
 
+The RBAC files are in the repository (`examples/`) and attached to each release.
+`rbac-readonly.yaml` can be applied as-is; only change the ServiceAccount namespace (`default`)
+if your policy requires another one, and then use it everywhere below.
+
 ```bash
 kubectl apply -f examples/rbac-readonly.yaml
 
@@ -45,8 +49,21 @@ python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --cluster-name pro
 ```
 
 Add `--collect-guest-drivers` to also read the driver versions of the Windows guests through
-their guest agent (it needs `examples/rbac-guest-drivers.yaml` on top of the read-only role, see
-[README.md](README.md#guest-drivers)).
+their guest agent (see [README.md](README.md#guest-drivers)). It needs exec in the namespaces of
+the VMs, on top of the read-only role. `examples/rbac-guest-drivers.yaml` grants it in `default`
+only: **adapt it** by creating the same RoleBinding in every namespace that has VMs, then check:
+
+```bash
+kubectl apply -f examples/rbac-guest-drivers.yaml
+for ns in $(kubectl get vm -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u); do
+  kubectl -n "$ns" create rolebinding harvester-reports-guest-drivers \
+    --clusterrole=harvester-reports-guest-drivers --serviceaccount=default:harvester-reports \
+    --dry-run=client -o yaml | kubectl apply -f -
+done
+kubectl --kubeconfig ./audit.yaml auth can-i create pods/exec -n <a VM namespace>   # yes
+```
+
+Without it the audit still runs: one warning per namespace without exec, no driver data there.
 
 Offline support bundle:
 

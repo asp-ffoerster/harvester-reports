@@ -1,3 +1,11 @@
+# Read-only access for harvester-reports: a ServiceAccount, a ClusterRole (get/list only, no
+# Secrets, no ConfigMaps) and a cluster-wide binding.
+#
+# Before applying: nothing is mandatory. The only value you may want to change is the namespace
+# of the ServiceAccount (`default` below, used three times in this file: ServiceAccount and
+# ClusterRoleBinding subject). If you change it, use the same namespace in
+# `kubectl create token harvester-reports -n <namespace>` and in the subjects of
+# rbac-guest-drivers.yaml.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: harvester-reports, namespace: default}
