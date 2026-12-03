@@ -1,6 +1,7 @@
 # Quickstart
 
-Five steps to a first report.
+Six steps to a first report. Steps 3 and 6 need an administrator kubeconfig of the cluster (to
+create and remove a dedicated read-only account); the audit itself runs with that account.
 
 ## 1. Check the prerequisites
 
@@ -10,14 +11,16 @@ kubectl version --client # only needed for a live audit
 ```
 
 PyYAML is only needed for `--bundle` and `--config` (see [README.md](README.md#requirements)).
+The machine must reach the cluster API (`https://<cluster VIP>:6443`); otherwise audit a support
+bundle (step 4d).
 
 ## 2. Download the tool
 
 Download `harvester-reports-X.Y.Z.zip` from the release you want and unzip it: one folder with
 the tool (`harvester-reports.pyz`, a single file, no installation), this guide, the RBAC and
 configuration examples (`examples/`), the guest driver collector
-(`scripts/collect-guest-drivers.ps1`) and `SHA256SUMS`. Check it with `sha256sum -c SHA256SUMS`
-inside the folder. The commands below are run from that folder.
+(`scripts/collect-guest-drivers.ps1`) and `SHA256SUMS`. The commands below are run from that
+folder.
 
 ```bash
 unzip harvester-reports-X.Y.Z.zip && cd harvester-reports-X.Y.Z && sha256sum -c SHA256SUMS
@@ -26,18 +29,20 @@ unzip harvester-reports-X.Y.Z.zip && cd harvester-reports-X.Y.Z && sha256sum -c 
 The release also lists `harvester-reports.pyz` and the Python wheel on their own, for tools that
 pin them. From a clone, `scripts/build-pyz.sh` writes `dist/harvester-reports.pyz`.
 
-## 3. Apply the read-only RBAC and get a kubeconfig
+## 3. Create the read-only account and its kubeconfig
 
-The RBAC files are in the `examples/` folder of the zip (and of the repository).
-`rbac-readonly.yaml` can be applied as-is; only change the ServiceAccount namespace (`default`)
-if your policy requires another one, and then use it everywhere below.
+Run this with the administrator kubeconfig (`export KUBECONFIG=./admin.yaml`).
+`examples/rbac-readonly.yaml` can be applied as-is (get and list only, no Secrets, no
+ConfigMaps); only change the ServiceAccount namespace (`default`) if your policy requires another
+one, and then use it everywhere below.
 
 ```bash
 kubectl apply -f examples/rbac-readonly.yaml
 
 TOKEN=$(kubectl create token harvester-reports -n default --duration=24h)
 SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-kubectl config view --raw --minify --flatten \
+echo "$SERVER"   # must be the cluster API itself, e.g. https://<cluster VIP>:6443
+kubectl config view --raw --minify \
   -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > ca.crt
 
 kubectl --kubeconfig ./audit.yaml config set-cluster cluster \
@@ -45,22 +50,41 @@ kubectl --kubeconfig ./audit.yaml config set-cluster cluster \
 kubectl --kubeconfig ./audit.yaml config set-credentials harvester-reports --token="$TOKEN"
 kubectl --kubeconfig ./audit.yaml config set-context audit --cluster=cluster --user=harvester-reports
 kubectl --kubeconfig ./audit.yaml config use-context audit
+unset TOKEN; rm -f ca.crt; chmod 600 audit.yaml
 ```
 
-Skip this step for a `--bundle` audit (step 4, second command).
+If `SERVER` is a Rancher URL (`.../k8s/clusters/...`), the administrator kubeconfig goes
+through the Rancher proxy, which authenticates Rancher users and may refuse the ServiceAccount
+token. Use the cluster API instead: `SERVER=https://<cluster VIP>:6443`, with the CA found in
+`/etc/rancher/rke2/rke2.yaml` on a control-plane node (`certificate-authority-data`).
+
+Check the account before auditing (every line should say `yes`, the last one `no`):
+
+```bash
+for r in virtualmachines.kubevirt.io virtualmachineinstances.kubevirt.io nodes pods \
+         persistentvolumeclaims storageclasses.storage.k8s.io settings.harvesterhci.io; do
+  printf '%-40s %s\n' "$r" "$(kubectl --kubeconfig ./audit.yaml auth can-i list "$r" -A)"
+done
+kubectl --kubeconfig ./audit.yaml auth can-i get secrets -A   # no: the account reads no secret
+```
+
+A missing permission does not stop the audit: the rules that need it are reported as "not
+evaluable" and the report header lists what could not be read.
 
 ## 4. Run the audit
 
-Live cluster:
+### 4a. Configuration audit
 
 ```bash
 python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --cluster-name prod --out report-prod
 ```
 
-Add `--collect-guest-drivers` to also read the driver versions of the Windows guests through
-their guest agent (see [README.md](README.md#guest-drivers)). It needs exec in the namespaces of
-the VMs, on top of the read-only role. `examples/rbac-guest-drivers.yaml` grants it in `default`
-only: **adapt it** by creating the same RoleBinding in every namespace that has VMs, then check:
+### 4b. With the driver versions of the Windows guests (optional)
+
+`--collect-guest-drivers` asks the guest agent of each running Windows VM for its driver list
+(see [README.md](README.md#guest-drivers)). It needs exec in the namespaces of the VMs, on top of
+the read-only role. `examples/rbac-guest-drivers.yaml` grants it in `default` only: **adapt it**
+by creating the same RoleBinding in every namespace that has VMs (administrator kubeconfig):
 
 ```bash
 kubectl apply -f examples/rbac-guest-drivers.yaml
@@ -70,11 +94,30 @@ for ns in $(kubectl get vm -A -o jsonpath='{range .items[*]}{.metadata.namespace
     --dry-run=client -o yaml | kubectl apply -f -
 done
 kubectl --kubeconfig ./audit.yaml auth can-i create pods/exec -n <a VM namespace>   # yes
+
+python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --collect-guest-drivers \
+  --cluster-name prod --out report-prod
 ```
 
-Without it the audit still runs: one warning per namespace without exec, no driver data there.
+Without the binding the audit still runs: one warning per namespace without exec, no driver data
+there.
 
-Offline support bundle:
+### 4c. Driver versions from inside the guests (VMs without guest agent, or no exec allowed)
+
+Run the read-only collector in each Windows VM (Ansible, GPO...), always with `-OutFile`
+(Windows PowerShell 5.1 redirection writes UTF-16, which the tool cannot read), concatenate the
+files, and pass them to the audit:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File collect-guest-drivers.ps1 -Namespace <namespace> -VmName <vm name> -OutFile <vm>.csv
+```
+
+```bash
+python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --drivers-csv all-drivers.csv \
+  --cluster-name prod --out report-prod
+```
+
+### 4d. Offline, from a support bundle (no cluster access, no driver data)
 
 ```bash
 python3 harvester-reports.pyz audit --bundle supportbundle_xxx.zip --cluster-name prod --out report-prod
@@ -88,3 +131,18 @@ section shows which driver versions run on how many VMs. `vms.csv`, `findings.cs
 `drivers.csv` are the same data in tabular form, `report.json` is for scripting.
 
 Audited several clusters? `python3 harvester-reports.pyz merge report-prod/report.json report-dr/report.json --out report-all` combines them into one report.
+
+## 6. Clean up
+
+With the administrator kubeconfig, once the audits are done:
+
+```bash
+for ns in $(kubectl get rolebinding -A --field-selector metadata.name=harvester-reports-guest-drivers \
+            -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}'); do
+  kubectl -n "$ns" delete rolebinding harvester-reports-guest-drivers
+done
+kubectl delete -f examples/rbac-guest-drivers.yaml -f examples/rbac-readonly.yaml --ignore-not-found
+rm -f audit.yaml
+```
+
+The token also expires by itself (24 hours above).
