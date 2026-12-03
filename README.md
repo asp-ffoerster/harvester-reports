@@ -40,7 +40,10 @@ one of these options is used, the tool stops with a clear message instead of a t
 
 Two ways to run it:
 
-- Download the single-file `harvester-reports.pyz` and run `python3 harvester-reports.pyz audit ...`.
+- Download `harvester-reports-X.Y.Z.zip` from a release (the tool, QUICKSTART, RBAC and config
+  examples, the guest driver collector and SHA256SUMS in one folder), unzip it and run
+  `python3 harvester-reports.pyz audit ...`. The single-file `harvester-reports.pyz` is also
+  attached on its own.
   It is built from this repository with the standard library `zipapp` module
   (`scripts/build-pyz.sh`); it carries no third-party dependency.
 - Clone the repository and `pip install .` to get the `harvester-reports` command (this installs
@@ -456,8 +459,9 @@ fixes. `harvester-reports --version` prints the running version, which also appe
 report's header and in `report.json` `tool_version`.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each release. Each tagged release (`vX.Y.Z`)
-has its `dist/harvester-reports.pyz` and its wheel attached as GitHub release assets;
-`scripts/release.sh` builds both from a clean, tested checkout.
+has `harvester-reports-X.Y.Z.zip` (single download), `dist/harvester-reports.pyz` and its wheel
+attached as GitHub release assets; `scripts/release.sh` builds them from a clean, tested checkout
+(the zip with `scripts/build-bundle.sh`).
 
 ## License
 

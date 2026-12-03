@@ -100,6 +100,7 @@ if [ "$dry_run" = "1" ]; then
     echo "dry run: would run: git commit -am \"Release $version\""
     echo "dry run: would run: git tag -a $tag -m \"harvester-reports $version\""
     echo "dry run: would run: bash scripts/build-pyz.sh"
+    echo "dry run: would run: bash scripts/build-bundle.sh $version"
     echo "dry run: would run: $wheel_cmd"
     exit 0
 fi
@@ -112,6 +113,7 @@ fi
 git commit -am "Release $version"
 git tag -a "$tag" -m "harvester-reports $version"
 bash scripts/build-pyz.sh
+bash scripts/build-bundle.sh "$version"
 
 wheel=""
 if python3 -m pip --version >/dev/null 2>&1 && python3 -c "import setuptools" >/dev/null 2>&1; then
@@ -126,6 +128,7 @@ else
 fi
 
 echo "released $version, tagged $tag (not pushed; push the branch and the tag after review)"
+echo "artifact: $root/dist/harvester-reports-$version.zip (single download: tool, docs, examples, collector)"
 echo "artifact: $root/dist/harvester-reports.pyz"
 if [ -n "$wheel" ]; then
     echo "artifact: $wheel"

@@ -24,8 +24,10 @@ def _clone(tmp_path):
     clone_dir = tmp_path / "clone"
     subprocess.run(["git", "clone", "--quiet", REPO_ROOT, str(clone_dir)], check=True)
     # test the release script of the working tree, not only the last committed one
-    shutil.copy(os.path.join(REPO_ROOT, "scripts", "release.sh"), str(clone_dir / "scripts" / "release.sh"))
-    if subprocess.run(["git", "-C", str(clone_dir), "diff", "--quiet"]).returncode != 0:
+    for script in ("release.sh", "build-bundle.sh"):
+        shutil.copy(os.path.join(REPO_ROOT, "scripts", script), str(clone_dir / "scripts" / script))
+    subprocess.run(["git", "-C", str(clone_dir), "add", "scripts"], check=True)
+    if subprocess.run(["git", "-C", str(clone_dir), "diff", "--cached", "--quiet"]).returncode != 0:
         _commit(clone_dir, "Use the working tree release script")
     return clone_dir
 
@@ -152,3 +154,4 @@ def test_release_removes_build_artifacts_after_the_wheel_build(tmp_path):
     assert not (clone_dir / "build").exists()
     assert not (clone_dir / "harvester_reports.egg-info").exists()
     assert (clone_dir / "dist" / ("harvester_reports-%s-py3-none-any.whl" % next_version)).exists()
+    assert (clone_dir / "dist" / ("harvester-reports-%s.zip" % next_version)).exists()

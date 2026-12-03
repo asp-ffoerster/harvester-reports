@@ -13,13 +13,22 @@ PyYAML is only needed for `--bundle` and `--config` (see [README.md](README.md#r
 
 ## 2. Download the tool
 
-Download `harvester-reports.pyz` (a single file) from the release you want, or build it
-yourself from a clone with `scripts/build-pyz.sh` (it writes `dist/harvester-reports.pyz`).
-No installation step is required.
+Download `harvester-reports-X.Y.Z.zip` from the release you want and unzip it: one folder with
+the tool (`harvester-reports.pyz`, a single file, no installation), this guide, the RBAC and
+configuration examples (`examples/`), the guest driver collector
+(`scripts/collect-guest-drivers.ps1`) and `SHA256SUMS`. Check it with `sha256sum -c SHA256SUMS`
+inside the folder. The commands below are run from that folder.
+
+```bash
+unzip harvester-reports-X.Y.Z.zip && cd harvester-reports-X.Y.Z && sha256sum -c SHA256SUMS
+```
+
+The release also lists `harvester-reports.pyz` and the Python wheel on their own, for tools that
+pin them. From a clone, `scripts/build-pyz.sh` writes `dist/harvester-reports.pyz`.
 
 ## 3. Apply the read-only RBAC and get a kubeconfig
 
-The RBAC files are in the repository (`examples/`) and attached to each release.
+The RBAC files are in the `examples/` folder of the zip (and of the repository).
 `rbac-readonly.yaml` can be applied as-is; only change the ServiceAccount namespace (`default`)
 if your policy requires another one, and then use it everywhere below.
 

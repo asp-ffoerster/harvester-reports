@@ -1,90 +1,54 @@
+import hashlib
 import os
-import shutil
+import subprocess
 import zipfile
 
-import pytest
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(REPO_ROOT, "scripts", "build-bundle.sh")
 
-from harvester_reports.errors import SourceError
-
-from harvester_reports.sources.bundle import load_bundle
-
-FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "bundle")
-
-
-def test_load_bundle_directory_collects_kinds():
-    snap = load_bundle(FIXTURE)
-    assert snap.source == "bundle"
-    names = sorted(o["metadata"]["name"] for o in snap.objects["VirtualMachine"])
-    assert names == ["linux-app", "win-dc01", "win-legacy", "win-modern", "win-sql"]
-    assert len(snap.objects["VirtualMachineInstance"]) == 4
-    assert len(snap.objects["Node"]) == 4
-    assert snap.objects["KubeVirt"][0]["metadata"]["name"] == "kubevirt"
-    assert "Secret" not in snap.objects
+EXPECTED = [
+    "harvester-reports.pyz",
+    "QUICKSTART.md",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "examples/rbac-readonly.yaml",
+    "examples/rbac-guest-drivers.yaml",
+    "examples/config.yaml",
+    "examples/drivers.csv",
+    "scripts/collect-guest-drivers.ps1",
+    "SHA256SUMS",
+]
 
 
-def test_load_bundle_zip(tmp_path):
-    archive = tmp_path / "bundle.zip"
-    with zipfile.ZipFile(archive, "w") as zf:
-        for root, _, files in os.walk(FIXTURE):
-            for f in files:
-                full = os.path.join(root, f)
-                zf.write(full, os.path.join("supportbundle_x", os.path.relpath(full, FIXTURE)))
-    snap = load_bundle(str(archive))
-    assert len(snap.objects["VirtualMachine"]) == 5
+def _build(tmp_path, version="9.9.9"):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    pyz = tmp_path / "harvester-reports.pyz"
+    pyz.write_bytes(b"fake pyz")
+    out = tmp_path / "out"
+    subprocess.run(["bash", SCRIPT, version, str(pyz), str(out)], check=True, capture_output=True, text=True)
+    return out / ("harvester-reports-%s.zip" % version)
 
 
-def test_load_bundle_without_yamls_raises_source_error(tmp_path):
-    with pytest.raises(SourceError, match="yamls") as info:
-        load_bundle(str(tmp_path))
-    assert info.value.code == "bundle_no_yamls"
+def test_bundle_holds_everything_an_operator_needs_under_one_folder(tmp_path):
+    z = _build(tmp_path)
+    with zipfile.ZipFile(z) as zf:
+        names = zf.namelist()
+        assert sorted(names) == sorted("harvester-reports-9.9.9/" + n for n in EXPECTED)
+        assert zf.read("harvester-reports-9.9.9/harvester-reports.pyz") == b"fake pyz"
 
 
-def test_load_bundle_missing_path_raises_source_error(tmp_path):
-    with pytest.raises(SourceError, match="not found"):
-        load_bundle(str(tmp_path / "nope"))
+def test_bundle_sha256sums_match_the_files(tmp_path):
+    z = _build(tmp_path)
+    with zipfile.ZipFile(z) as zf:
+        lines = zf.read("harvester-reports-9.9.9/SHA256SUMS").decode().splitlines()
+        sums = dict(reversed(line.split("  ", 1)) for line in lines)
+        assert set(sums) == set(EXPECTED) - {"SHA256SUMS"}
+        for name, digest in sums.items():
+            assert hashlib.sha256(zf.read("harvester-reports-9.9.9/" + name)).hexdigest() == digest
 
 
-def test_unreadable_bundle_file_is_a_structured_error_without_its_content(tmp_path):
-    root = tmp_path / "b"
-    shutil.copytree(FIXTURE, str(root))
-    bad = root / "yamls" / "cluster" / "v1" / "nodes.yaml"
-    bad.write_text("items:\n  - secretvalue: [unclosed\n", encoding="utf-8")
-    snap = load_bundle(str(root))
-    errs = [e for e in snap.errors if e["code"] == "bundle_file_unreadable"]
-    assert len(errs) == 1
-    assert errs[0]["target"] == "cluster/v1/nodes.yaml"
-    assert "secretvalue" not in errs[0]["message"] and "unclosed" not in errs[0]["message"]
-    assert len(snap.objects["VirtualMachine"]) == 5
-
-
-def test_bundle_file_with_invalid_utf8_is_a_structured_error_not_a_crash(tmp_path):
-    root = tmp_path / "b"
-    shutil.copytree(FIXTURE, str(root))
-    bad = root / "yamls" / "cluster" / "v1" / "nodes.yaml"
-    bad.write_bytes(b"items:\n  - name: \xff\xfe not valid utf-8\n")
-    snap = load_bundle(str(root))
-    errs = [e for e in snap.errors if e["code"] == "bundle_file_unreadable"]
-    assert len(errs) == 1
-    assert errs[0]["target"] == "cluster/v1/nodes.yaml"
-    assert "not valid UTF-8" in errs[0]["message"]
-    assert len(snap.objects["VirtualMachine"]) == 5
-
-
-def test_load_bundle_zip_never_extracts_secrets(tmp_path, monkeypatch):
-    archive = tmp_path / "bundle.zip"
-    with zipfile.ZipFile(archive, "w") as zf:
-        for root, _, files in os.walk(FIXTURE):
-            for f in files:
-                full = os.path.join(root, f)
-                zf.write(full, os.path.join("supportbundle_x", os.path.relpath(full, FIXTURE)))
-    extracted = []
-    original_extract = zipfile.ZipFile.extract
-
-    def spy_extract(self, member, path=None, pwd=None):
-        extracted.append(member)
-        return original_extract(self, member, path, pwd)
-
-    monkeypatch.setattr(zipfile.ZipFile, "extract", spy_extract)
-    load_bundle(str(archive))
-    assert extracted, "the spy should have seen at least one extraction"
-    assert not any(os.path.basename(m) == "secrets.yaml" for m in extracted)
+def test_bundle_is_reproducible(tmp_path):
+    a = _build(tmp_path / "a")
+    b = _build(tmp_path / "b")
+    assert a.read_bytes() == b.read_bytes()

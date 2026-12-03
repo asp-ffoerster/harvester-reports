@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
+## [Unreleased]
+
+### Added
+
+- Releases ship a single download, `harvester-reports-X.Y.Z.zip`: the tool, QUICKSTART, README,
+  CHANGELOG, LICENSE, the RBAC and configuration examples, the guest driver collector and a
+  `SHA256SUMS` file under one folder (`scripts/build-bundle.sh`, called by `scripts/release.sh`).
+  The RBAC examples and the QUICKSTART now say what to adapt before applying them.
+
 ## [0.6.0] - 2026-12-02
 
 ### Added
