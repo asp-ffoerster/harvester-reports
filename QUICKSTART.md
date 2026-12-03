@@ -94,7 +94,7 @@ for ns in $(kubectl get vm -A -o jsonpath='{range .items[*]}{.metadata.namespace
     --clusterrole=harvester-reports-guest-drivers --serviceaccount=default:harvester-reports \
     --dry-run=client -o yaml | kubectl apply -f -
 done
-kubectl --kubeconfig ./audit.yaml auth can-i create pods/exec -n <a VM namespace>   # yes
+kubectl --kubeconfig ./audit.yaml auth can-i create pods --subresource=exec -n <a VM namespace>   # yes
 
 python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --collect-guest-drivers \
   --cluster-name prod --out report-prod
@@ -105,7 +105,9 @@ there.
 
 If `auth can-i` answers `no - RBAC: clusterrole ... "harvester-reports-guest-drivers" not found`,
 the RoleBindings exist but the role does not: run the `kubectl apply` above with the
-administrator kubeconfig; the existing RoleBindings then work without being recreated.
+administrator kubeconfig; the existing RoleBindings then work without being recreated. Note:
+`auth can-i create pods/exec` checks a pod *named* `exec` and always answers `no` here; the
+exec permission is checked with `--subresource=exec` as above.
 
 ### 4c. Driver versions from inside the guests (VMs without guest agent, or no exec allowed)
 
