@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
+## [Unreleased]
+
+### Changed
+
+- QUICKSTART: re-apply the read-only role after an upgrade (a role from before 0.4.0 answers
+  `Forbidden` for the kinds added since).
+
 ## [0.6.1] - 2026-12-03
 
 ### Fixed

@@ -71,6 +71,10 @@ done
 kubectl --kubeconfig ./audit.yaml auth can-i get secrets -A   # no: the account reads no secret
 ```
 
+After upgrading the tool, apply `examples/rbac-readonly.yaml` again: new versions may read new
+kinds (0.4.0 added migrations, PVCs, StorageClasses, backups, VLAN configs, Longhorn and the
+virt-launcher pods), and an older role answers `Forbidden` for them.
+
 A missing permission does not stop the audit: the rules that need it are reported as "not
 evaluable" and the report header lists what could not be read.
 
